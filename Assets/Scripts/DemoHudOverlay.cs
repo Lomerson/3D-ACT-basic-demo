@@ -1,0 +1,154 @@
+using UnityEngine;
+
+namespace ActionDemo
+{
+    /// <summary>
+    /// Clean top-left HUD overlay showing base attack template controls and live telemetry
+    /// (Perfect Dodge 0.2~0.7s window, Perfect Counter, Skill E 5s CD, Ultimate Q 100 energy / 10s CD,
+    /// Boss HP/Toughness/Paralysis, and Enemy Distance).
+    /// </summary>
+    public class DemoHudOverlay : MonoBehaviour
+    {
+        public ActionCharacterController player;
+        public ThirdPersonCamera cameraController;
+        public bool showHud = true;
+
+        private GUIStyle _boxStyle;
+        private GUIStyle _titleStyle;
+        private GUIStyle _labelStyle;
+        private GUIStyle _stateStyle;
+        private GUIStyle _accentStyle;
+        private Texture2D _bgTex;
+
+        private void Update()
+        {
+            if (Input.GetKeyDown(KeyCode.H))
+            {
+                showHud = !showHud;
+            }
+        }
+
+        private void EnsureStyles()
+        {
+            if (_boxStyle != null) return;
+
+            _bgTex = new Texture2D(1, 1);
+            _bgTex.SetPixel(0, 0, new Color(0.06f, 0.08f, 0.12f, 0.82f));
+            _bgTex.Apply();
+
+            _boxStyle = new GUIStyle(GUI.skin.box)
+            {
+                normal = { background = _bgTex },
+                padding = new RectOffset(14, 14, 10, 10)
+            };
+
+            _titleStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 14,
+                fontStyle = FontStyle.Bold,
+                normal = { textColor = new Color(0.96f, 0.35f, 0.42f, 1f) }
+            };
+
+            _labelStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 12,
+                normal = { textColor = new Color(0.90f, 0.92f, 0.96f, 1f) }
+            };
+
+            _stateStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 12,
+                fontStyle = FontStyle.Bold,
+                normal = { textColor = new Color(0.45f, 0.88f, 1f, 1f) }
+            };
+
+            _accentStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 12,
+                fontStyle = FontStyle.Bold,
+                normal = { textColor = new Color(1.0f, 0.86f, 0.36f, 1f) }
+            };
+        }
+
+        private void OnGUI()
+        {
+            if (!showHud) return;
+            EnsureStyles();
+
+            Rect panelRect = new Rect(16f, 16f, 452f, 342f);
+            GUI.Box(panelRect, GUIContent.none, _boxStyle);
+
+            GUILayout.BeginArea(new Rect(panelRect.x + 14f, panelRect.y + 8f, panelRect.width - 28f, panelRect.height - 16f));
+            GUILayout.Label("真红·改 基础攻击模版 (v5)", _titleStyle);
+            GUILayout.Space(2f);
+            GUILayout.Label("• 地面左键 ：5段近战普攻（头顶段数 / 蓝框70%投影 / 3~5m面向 / ≤3m贴身0.1m）", _labelStyle);
+            GUILayout.Label("• 极限闪避 ：敌人红光后 0.2s ~ 0.7s 出招前按右键 → 1s角色慢动作无敌", _labelStyle);
+            GUILayout.Label("• 极限反击 ：极限闪避期间点【左键】 → 取消慢动作，无敌突进高伤高削韧快斩!", _labelStyle);
+            GUILayout.Label("• E 键小技能：无前摇大范围高伤高削韧瞬斩（5s CD）", _labelStyle);
+            GUILayout.Label("• Q 键大招 ：攻击与小技能充能，满能图标亮起，按 Q 耗尽能量进 10s CD", _labelStyle);
+            GUILayout.Label("• 腾空左键(>1m)：砸地攻击  |  左Alt/Esc：光标  |  H：显隐面板", _labelStyle);
+
+            if (player != null)
+            {
+                GUILayout.Space(4f);
+                string modeTag = player.IsExecutingPerfectCounter ? "【极限反击 · 无敌!】"
+                               : player.IsPerfectDodging ? "【极限闪避 · 可点左键反击!】"
+                               : player.IsInHitstun ? $"【受击硬直 {player.HitstunRemaining:F2}s】"
+                               : player.IsFastRunning ? "【快跑 1.2x】"
+                               : "【慢跑 1.0x】";
+                GUILayout.Label($"状态: {modeTag}   动作: {FormatState(player)}",
+                    (player.IsExecutingPerfectCounter || player.IsPerfectDodging) ? _accentStyle : _stateStyle);
+
+                float enemyGap = player.GetSurfaceGapToEnemy();
+                string gapText = float.IsInfinity(enemyGap) ? "无敌人" : $"{enemyGap:F2}m";
+                string toughText = player.targetEnemy != null
+                    ? $"{Mathf.CeilToInt(player.targetEnemy.CurrentToughness)}/{Mathf.RoundToInt(player.targetEnemy.MaxToughness)}"
+                      + (player.targetEnemy.IsParalyzed ? " (瘫痪)" : "")
+                    : "-";
+                GUILayout.Label($"敌距: {gapText}  |  敌人韧性: {toughText}", _stateStyle);
+
+                GUILayout.Label($"小技能[E]: {(player.IsSkillEReady ? "就绪" : player.SkillECooldownRemaining.ToString("F1") + "s")}  |  " +
+                                $"大招[Q]: 能量 {Mathf.FloorToInt(player.CurrentUltEnergy)}/{Mathf.RoundToInt(player.MaxUltEnergy)} " +
+                                $"{(player.UltQCooldownRemaining > 0f ? $"(CD {player.UltQCooldownRemaining:F1}s)" : player.IsUltQReadyToCast ? "[可释放!]" : "")}",
+                    player.IsUltQReadyToCast ? _accentStyle : _stateStyle);
+
+                string stamDetail = player.IsStaminaExhausted ? " [耗尽禁右键]"
+                                  : player.IsStaminaRegenBlockedByDash ? $" [停回 {player.PostDashRegenCooldownRemaining:F2}s]"
+                                  : "";
+                GUILayout.Label($"体力: {Mathf.CeilToInt(player.CurrentStamina)}/{Mathf.RoundToInt(player.MaxStamina)}{stamDetail}  |  离地: {player.HeightAboveGround:F2}m", _stateStyle);
+            }
+
+            GUILayout.EndArea();
+        }
+
+        private static string FormatState(ActionCharacterController p)
+        {
+            switch (p.CurrentState)
+            {
+                case CharacterActionState.Idle: return "待机";
+                case CharacterActionState.Jog: return "慢跑 (1.0x)";
+                case CharacterActionState.FastRun: return "快跑 (1.2x)";
+                case CharacterActionState.Jump: return "一段跳";
+                case CharacterActionState.DoubleJump: return "二段跳";
+                case CharacterActionState.Fall: return "腾空下落";
+                case CharacterActionState.DashForward: return "向前突进";
+                case CharacterActionState.DashBackward: return "向后突进";
+                case CharacterActionState.PerfectDodge: return "极限闪避 (无敌)";
+                case CharacterActionState.PerfectCounter: return "极限反击 (无敌)";
+                case CharacterActionState.SkillECast: return "E技能·瞬斩";
+                case CharacterActionState.PlungeAttack: return "砸地攻击!";
+                case CharacterActionState.NormalAttack: return $"普攻第 {p.CurrentComboStage} 段";
+                case CharacterActionState.Hitstun: return "受击击退后摇";
+                default: return p.CurrentState.ToString();
+            }
+        }
+
+        private void OnDestroy()
+        {
+            if (_bgTex != null)
+            {
+                Destroy(_bgTex);
+            }
+        }
+    }
+}

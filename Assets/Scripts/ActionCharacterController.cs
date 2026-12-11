@@ -1,0 +1,1641 @@
+using System;
+using UnityEngine;
+
+namespace ActionDemo
+{
+    public enum CharacterActionState
+    {
+        Idle,
+        Jog,
+        FastRun,
+        Jump,
+        DoubleJump,
+        Fall,
+        DashForward,
+        DashBackward,
+        PerfectDodge,
+        PerfectCounter,
+        SkillECast,
+        PlungeAttack,
+        NormalAttack,
+        Hitstun
+    }
+
+    public enum NormalAttackSubPhase
+    {
+        None,
+        Windup,
+        Swing,
+        Recovery
+    }
+
+    /// <summary>
+    /// Genshin / NTE / ZZZ / BotW inspired third-person base attack template character controller:
+    /// - Locomotion: Stationary + WASD = Jog (1.0x); WASD + RMB = Dash -> Fast Run (1.2x) until stationary.
+    /// - Jump, Double Jump, and Plunge Attack (> 1.0m airborne LMB).
+    /// - 5-Stage Grounded Normal Attack (overhead digit 1..5, 0.25m/0.40m step, 3~5m face / 0.1~3m snap to 0.1m, 70% blue box).
+    /// - Perfect Dodge ("极限闪避"): RMB / ASDW+RMB during enemy's [0.2s ~ 0.7s) red-flash window when inside or dashing
+    ///   into/through enemy attack area -> 1.0s character-only slow-motion + full invincibility.
+    /// - Perfect Counter ("极限反击"): Clicking LMB during Perfect Dodge immediately cancels Perfect Dodge, rushes to enemy,
+    ///   and unleashes a fast high-damage / high-toughness-break counter slash while staying 100% invincible.
+    /// - Skill E (5s CD): Zero-windup instant wide AoE cleave with range, damage, and toughness break slightly higher than Perfect Counter.
+    /// - Ultimate Q (10s CD): Charged by all attack hits & Skill E up to 100 energy; lights up when full; pressing Q consumes all energy & enters 10s CD.
+    /// </summary>
+    [RequireComponent(typeof(CharacterController))]
+    public class ActionCharacterController : MonoBehaviour
+    {
+        [Header("References")]
+        public ThirdPersonCamera cameraController;
+        public EnemyDummyController targetEnemy;
+
+        [Header("Movement Speeds")]
+        public float jogSpeed = 6.5f;
+        public float fastRunMultiplier = 1.2f;
+        public float acceleration = 48f;
+        public float airControlFactor = 0.68f;
+        public float rotationSpeed = 960f;
+
+        [Header("Jump & Double Jump")]
+        public float baseJumpHeight = 1.85f;
+        public float gravity = -26f;
+        public float groundedStickVelocity = -3.5f;
+        public float coyoteTime = 0.10f;
+        public float jumpBufferTime = 0.10f;
+
+        [Header("Plunge Attack (Airborne Left Click, Threshold = 1m)")]
+        public float plungeHeightThreshold = 1.0f;
+        public float plungeWindupDuration = 0.08f;
+        public float plungeFallSpeed = -38f;
+        public float plungeLandingRecovery = 0.14f;
+        public float plungeDamage = 180f;
+        public float plungeToughnessBreak = 75f;
+        public float plungeEnergyGain = 16f;
+
+        [Header("Dash & Perfect Dodge")]
+        public float forwardDashDistance = 5.8f;
+        public float backwardDashDistance = 4.4f;
+        public float dashDuration = 0.26f;
+        public float dashCooldown = 0.26f;
+        public float perfectDodgeDuration = 1.00f;
+
+        [Header("Perfect Counter (Left Click during Perfect Dodge)")]
+        public float perfectCounterRushSpeed = 36f;
+        public float perfectCounterMaxRushTime = 0.16f;
+        public float perfectCounterStrikeDuration = 0.24f;
+        public float perfectCounterBoxWidth = 2.40f;
+        public float perfectCounterBoxLength = 2.60f;
+        public float perfectCounterDamage = 380f;
+        public float perfectCounterToughnessBreak = 160f;
+        public float perfectCounterEnergyGain = 26f;
+
+        [Header("5-Stage Normal Attack, Step & Hitbox")]
+        public int maxComboStages = 5;
+        public float normalSwingWindup = 0.06f;
+        public float normalSwingActive = 0.14f;
+        public float normalSwingRecovery = 0.12f;
+        public float stage5ChargeWindup = 0.34f;
+        public float stage5SwingActive = 0.16f;
+        public float stage5Recovery = 0.38f;
+        public float comboLinkWindow = 0.48f;
+        public float stage1To4StepDistance = 0.25f;
+        public float stage5StepDistance = 0.40f;
+        public float attackHandHeight = 1.25f;
+        public float attackBoxForwardOffset = 0.16f;
+        public float normalAttackBoxWidth = 1.50f;
+        public float normalAttackBoxLength = 1.75f;
+        public float stage5AttackBoxWidth = 1.85f;
+        public float stage5AttackBoxLength = 2.05f;
+        public float normalStage1To4Damage = 100f;
+        public float normalStage1To4ToughnessBreak = 40f;
+        public float normalStage1To4EnergyGain = 8f;
+        public float normalStage5Damage = 160f;
+        public float normalStage5ToughnessBreak = 65f;
+        public float normalStage5EnergyGain = 15f;
+
+        [Header("Skill E (Zero Windup, 5s CD) & Ultimate Q (100 Energy, 10s CD)")]
+        public float skillECooldown = 5.0f;
+        public float skillEBoxWidth = 3.20f;
+        public float skillEBoxLength = 3.40f;
+        public float skillEBoxHeight = 1.45f;
+        public float skillEDamage = 460f;
+        public float skillEToughnessBreak = 200f;
+        public float skillECastEnergyGain = 10f;
+        public float skillEHitEnergyGain = 24f;
+        public float skillEPoseDuration = 0.22f;
+
+        public float maxUltEnergy = 100f;
+        public float ultQCooldown = 10.0f;
+
+        [Header("Enemy Magnetism & Collision Distances (Surface Gap)")]
+        public float wasdCollisionGap = 0.20f;
+        public float snapLockedGap = 0.10f;
+        public float snapMaxRange = 3.00f;
+        public float forceFaceMaxRange = 5.00f;
+
+        [Header("Player Hit Reaction")]
+        public float hitstunDuration = 0.50f;
+        public float hitKnockbackDistance = 1.45f;
+        public float hitKnockbackMoveTime = 0.20f;
+
+        [Header("Stamina (BotW Style, Max 1000)")]
+        public float maxStamina = 1000f;
+        public float staminaDrainPerSecond = 185f;
+        public float staminaRegenPerSecond = 160f;
+        public float fastRunStaminaRegenPerSecond = 75f;
+        public float postDashRegenDelay = 0.5f;
+
+        private static readonly Color BlueHitboxGroundColor = new Color(0.10f, 0.72f, 1.00f, 0.70f);
+
+        private CharacterController _cc;
+        private GroundHitboxProjector _attackGroundProjector;
+        private GroundHitboxProjector _skillGroundProjector;
+        private Vector3 _planarVelocity;
+        private float _verticalVelocity;
+
+        // Grounding & jump state
+        private float _lastGroundedTime = -10f;
+        private float _lastJumpPressedTime = -10f;
+        private bool _isGrounded;
+        private bool _jumpedSinceGrounded;
+        private bool _hasDoubleJumped;
+        private bool _isInDoubleJumpArc;
+        private float _heightAboveGround;
+
+        // Locomotion state
+        private bool _isFastRunning;
+
+        // Dash & Perfect Dodge state
+        private bool _isDashing;
+        private bool _isBackwardDash;
+        private bool _isPerfectDodging;
+        private float _activeDashDuration = 0.26f;
+        private float _dashTimer;
+        private float _lastDashStartTime = -10f;
+        private float _lastDashEndTime = -10f;
+        private Vector3 _dashDirection;
+        private float _currentDashDistance;
+
+        // Perfect Counter state
+        private enum CounterPhase { None, Rushing, Striking }
+        private CounterPhase _counterPhase = CounterPhase.None;
+        private float _counterPhaseTimer;
+
+        // Plunge attack state
+        private enum PlungePhase { None, Windup, Diving, Recovery }
+        private PlungePhase _plungePhase = PlungePhase.None;
+        private float _plungePhaseTimer;
+
+        // 5-stage normal attack state
+        private bool _isNormalAttacking;
+        private int _comboStage;
+        private float _attackTimer;
+        private bool _queuedNextAttack;
+        private float _comboWindowTimer;
+        private bool _firedSwingJudgmentForCurrentStage;
+        private float _attackStepTargetDist;
+        private float _attackStepMovedDist;
+
+        // Skill E & Ultimate Q state
+        private float _skillECooldownRemaining;
+        private float _skillEPoseTimer;
+        private float _skillBoxDisplayTimer;
+        private float _currentUltEnergy;
+        private float _ultQCooldownRemaining;
+
+        // Hitstun state
+        private float _hitstunTimer;
+        private float _hitstunElapsed;
+        private Vector3 _hitKnockbackDir;
+        private float _hitKnockbackMoved;
+
+        // Stamina state
+        private float _currentStamina = 1000f;
+        private bool _isStaminaExhausted;
+
+        // Events for VFX & UI feedback
+        public event Action<Vector3> OnDoubleJump;
+        public event Action<Vector3> OnPlungeImpact;
+        public event Action<int> OnNormalAttackSwing;
+        public event Action OnPerfectDodgeTriggered;
+        public event Action OnPerfectCounterStrike;
+        public event Action OnSkillECast;
+        public event Action OnUltimateQActivated;
+        public event Action OnPlayerHit;
+        public event Action OnBlockedExhaustedRightClick;
+        public event Action OnStaminaRefilledFromExhaustion;
+
+        public CharacterActionState CurrentState { get; private set; } = CharacterActionState.Idle;
+        public float BodyRadius => _cc != null ? _cc.radius : 0.32f;
+        public float BodyHeight => _cc != null ? _cc.height : 1.76f;
+        public Vector3 PlanarVelocity => _planarVelocity;
+        public float VerticalVelocity => _verticalVelocity;
+        public bool IsGrounded => _isGrounded;
+        public bool IsDashing => _isDashing;
+        public bool IsBackwardDash => _isBackwardDash;
+        public bool IsPerfectDodging => _isPerfectDodging;
+        public bool IsExecutingPerfectCounter => _counterPhase != CounterPhase.None;
+        public bool IsPerfectCounterStriking => _counterPhase == CounterPhase.Striking;
+        public bool IsInvincible => _isPerfectDodging || IsExecutingPerfectCounter;
+        public bool IsInHitstun => _hitstunTimer > 0f;
+        public float HitstunRemaining => Mathf.Max(0f, _hitstunTimer);
+        public bool IsFastRunning => _isFastRunning;
+        public bool IsPlunging => _plungePhase != PlungePhase.None;
+        public bool HasDoubleJumped => _hasDoubleJumped;
+        public float HeightAboveGround => _heightAboveGround;
+        public float PlungeHeightThreshold => plungeHeightThreshold;
+        public float CurrentStamina => _currentStamina;
+        public float MaxStamina => maxStamina;
+        public float StaminaNormalized => maxStamina > 0f ? Mathf.Clamp01(_currentStamina / maxStamina) : 1f;
+        public bool IsStaminaExhausted => _isStaminaExhausted;
+        public bool IsStaminaRegenBlockedByDash => _isDashing || (Time.time - _lastDashEndTime) < postDashRegenDelay;
+        public float PostDashRegenCooldownRemaining => _isDashing ? postDashRegenDelay : Mathf.Max(0f, postDashRegenDelay - (Time.time - _lastDashEndTime));
+        public bool CanTriggerPlungeNow => !_isGrounded && !IsPlunging && !IsInHitstun && _heightAboveGround > plungeHeightThreshold;
+
+        // Skill E & Ultimate Q telemetry
+        public float SkillECooldownRemaining => Mathf.Max(0f, _skillECooldownRemaining);
+        public float SkillECooldownNormalized => skillECooldown > 0f ? Mathf.Clamp01(_skillECooldownRemaining / skillECooldown) : 0f;
+        public bool IsSkillEReady => _skillECooldownRemaining <= 0f;
+        public bool IsInSkillEPose => _skillEPoseTimer > 0f;
+        public float CurrentUltEnergy => _currentUltEnergy;
+        public float MaxUltEnergy => maxUltEnergy;
+        public float UltEnergyNormalized => maxUltEnergy > 0f ? Mathf.Clamp01(_currentUltEnergy / maxUltEnergy) : 0f;
+        public float UltQCooldownRemaining => Mathf.Max(0f, _ultQCooldownRemaining);
+        public float UltQCooldownNormalized => ultQCooldown > 0f ? Mathf.Clamp01(_ultQCooldownRemaining / ultQCooldown) : 0f;
+        public bool IsUltEnergyFull => _currentUltEnergy >= maxUltEnergy - 0.01f;
+        public bool IsUltQReadyToCast => IsUltEnergyFull && _ultQCooldownRemaining <= 0f;
+
+        public float CharacterMotionTimeScale => _isPerfectDodging && perfectDodgeDuration > 0.01f
+            ? dashDuration / perfectDodgeDuration
+            : 1f;
+
+        // Normal attack telemetry
+        public bool IsNormalAttacking => _isNormalAttacking;
+        public int CurrentComboStage => _comboStage;
+        public bool IsComboWindowOpen => !_isNormalAttacking && _comboStage > 0 && _comboStage < maxComboStages && _comboWindowTimer <= comboLinkWindow;
+        public float ComboWindowRemaining => IsComboWindowOpen ? Mathf.Max(0f, comboLinkWindow - _comboWindowTimer) : 0f;
+        public NormalAttackSubPhase AttackSubPhase { get; private set; } = NormalAttackSubPhase.None;
+        public float AttackSubPhaseProgress { get; private set; }
+
+        public float CurrentTargetRunSpeed => _isFastRunning ? jogSpeed * fastRunMultiplier : jogSpeed;
+
+        public float CurrentJumpHeight => baseJumpHeight;
+
+        private void Awake()
+        {
+            _cc = GetComponent<CharacterController>();
+            _currentStamina = maxStamina;
+            _currentUltEnergy = 0f;
+        }
+
+        private void Start()
+        {
+            if (cameraController == null && Camera.main != null)
+            {
+                cameraController = Camera.main.GetComponent<ThirdPersonCamera>();
+            }
+
+            if (_attackGroundProjector == null)
+            {
+                _attackGroundProjector = GroundHitboxProjector.Create("PlayerAttackGroundBox");
+            }
+            if (_skillGroundProjector == null)
+            {
+                _skillGroundProjector = GroundHitboxProjector.Create("PlayerSkillGroundBox");
+            }
+
+            if (targetEnemy == null)
+            {
+                targetEnemy = EnemyDummyController.EnsureExistsInScene(this);
+            }
+
+            Vector3 flatDiff = transform.position - (targetEnemy != null ? targetEnemy.transform.position : Vector3.zero);
+            flatDiff.y = 0f;
+            if (flatDiff.sqrMagnitude < 1.0f)
+            {
+                TeleportCharacter(new Vector3(0f, 0f, -4.2f));
+                transform.rotation = Quaternion.identity;
+            }
+
+            if (transform.Find("VisualRoot") == null)
+            {
+                CharacterVisualBuilder.BuildVisualHierarchy(this, null, null, null, null, null);
+            }
+
+            CharacterVisualBuilder.EnsureRuntimeArenaFloorStyle(120f);
+
+            StaminaWheelUI staminaUi = StaminaWheelUI.EnsureExistsForPlayer(this);
+            OverheadComboUI.EnsureExistsOnCanvas(staminaUi.transform, this);
+            SkillIconsHudUI.EnsureExistsOnCanvas(staminaUi.transform, this);
+            if (targetEnemy != null)
+            {
+                EnemyStatusTopBarUI.EnsureExistsOnCanvas(staminaUi.transform, targetEnemy);
+            }
+        }
+
+        private void Update()
+        {
+            float dt = Time.deltaTime;
+            if (dt <= 0f) return;
+
+            UpdateCooldownsAndSkillTimers(dt);
+            UpdateGroundedStatus();
+            _heightAboveGround = MeasureDistanceToGroundBelow();
+
+            Vector2 rawMoveInput = ReadWasdInput();
+            Vector3 desiredMoveDir = ComputeCameraRelativeDirection(rawMoveInput);
+            bool hasMoveInput = desiredMoveDir.sqrMagnitude > 0.001f;
+
+            // Ultimate Q can be triggered anytime energy is full & off 10s CD (except during hitstun)
+            if (!IsInHitstun && Input.GetKeyDown(KeyCode.Q))
+            {
+                TryActivateUltimateQ();
+            }
+
+            // Hitstun recovery (0.5s after getting hit by enemy) overrides player inputs
+            if (IsInHitstun)
+            {
+                UpdateHitstun(dt);
+                UpdateStamina(dt, false);
+                UpdateStateEnum(false);
+                return;
+            }
+
+            // Perfect Counter execution (invincible rush + fast counter strike)
+            if (IsExecutingPerfectCounter)
+            {
+                UpdatePerfectCounter(dt);
+                UpdateStamina(dt, hasMoveInput);
+                UpdateStateEnum(hasMoveInput);
+                return;
+            }
+
+            // Plunge attack overrides regular locomotion/jump/dash/combo while active
+            if (IsPlunging)
+            {
+                UpdatePlungeAttack(dt);
+                UpdateStamina(dt, hasMoveInput);
+                UpdateStateEnum(hasMoveInput);
+                return;
+            }
+
+            // Skill E: Zero-windup instant high-output skill (5s CD)
+            if (Input.GetKeyDown(KeyCode.E))
+            {
+                TryCastSkillE(desiredMoveDir);
+            }
+
+            // Right Mouse Button runs BEFORE Left Mouse Button / Normal Attack update
+            HandleRightClickInput(desiredMoveDir);
+
+            // Left Mouse Button (when cursor is locked in gameplay):
+            // - During Perfect Dodge -> Immediately cancel Perfect Dodge and launch Perfect Counter!
+            // - Else airborne > 1.0m -> Plunge Attack
+            // - Else grounded -> 5-Stage Normal Attack
+            bool cursorReady = cameraController == null || (cameraController.IsCursorLocked && !cameraController.ConsumedLeftClickThisFrame);
+            if (cursorReady && Input.GetMouseButtonDown(0))
+            {
+                HandleLeftClick(desiredMoveDir);
+            }
+
+            if (IsExecutingPerfectCounter)
+            {
+                UpdatePerfectCounter(dt);
+                UpdateStamina(dt, hasMoveInput);
+                UpdateStateEnum(hasMoveInput);
+                return;
+            }
+
+            if (IsPlunging)
+            {
+                UpdatePlungeAttack(dt);
+                UpdateStamina(dt, hasMoveInput);
+                UpdateStateEnum(hasMoveInput);
+                return;
+            }
+
+            if (!_isPerfectDodging && Input.GetKeyDown(KeyCode.Space))
+            {
+                HandleSpacePressed();
+            }
+
+            Vector3 attackStepDelta = UpdateNormalAttack(dt);
+
+            float frameDeltaY;
+            Vector3 horizontalDelta;
+
+            if (_isDashing)
+            {
+                UpdateDash(dt, desiredMoveDir, hasMoveInput);
+                frameDeltaY = ComputeVerticalDisplacement(dt);
+                horizontalDelta = _planarVelocity * dt;
+            }
+            else if (_isNormalAttacking)
+            {
+                _planarVelocity = Vector3.zero;
+                frameDeltaY = ComputeVerticalDisplacement(dt);
+                horizontalDelta = attackStepDelta;
+            }
+            else
+            {
+                UpdateNormalMovement(dt, desiredMoveDir, hasMoveInput);
+                frameDeltaY = ComputeVerticalDisplacement(dt);
+                horizontalDelta = _planarVelocity * dt;
+            }
+
+            horizontalDelta = ConstrainHorizontalDeltaAgainstEnemy(transform.position, horizontalDelta, _isNormalAttacking, _isDashing);
+
+            _cc.Move(horizontalDelta + Vector3.up * frameDeltaY);
+
+            if (_cc.isGrounded && _verticalVelocity <= 0f)
+            {
+                OnLandedOnGround();
+            }
+
+            _heightAboveGround = MeasureDistanceToGroundBelow();
+            UpdateStamina(dt, hasMoveInput);
+            UpdateStateEnum(hasMoveInput);
+        }
+
+        private void UpdateCooldownsAndSkillTimers(float dt)
+        {
+            if (_skillECooldownRemaining > 0f)
+            {
+                _skillECooldownRemaining = Mathf.Max(0f, _skillECooldownRemaining - dt);
+            }
+            if (_ultQCooldownRemaining > 0f)
+            {
+                _ultQCooldownRemaining = Mathf.Max(0f, _ultQCooldownRemaining - dt);
+            }
+            if (_skillEPoseTimer > 0f)
+            {
+                _skillEPoseTimer = Mathf.Max(0f, _skillEPoseTimer - dt);
+            }
+            if (_skillBoxDisplayTimer > 0f)
+            {
+                _skillBoxDisplayTimer = Mathf.Max(0f, _skillBoxDisplayTimer - dt);
+                if (_skillBoxDisplayTimer <= 0f && _skillGroundProjector != null)
+                {
+                    _skillGroundProjector.Hide();
+                }
+            }
+        }
+
+        public void AddUltimateEnergy(float amount)
+        {
+            if (amount <= 0f) return;
+            _currentUltEnergy = Mathf.Clamp(_currentUltEnergy + amount, 0f, maxUltEnergy);
+        }
+
+        public bool TryActivateUltimateQ()
+        {
+            if (!IsUltQReadyToCast) return false;
+
+            _currentUltEnergy = 0f;
+            _ultQCooldownRemaining = ultQCooldown;
+            OnUltimateQActivated?.Invoke();
+            return true;
+        }
+
+        public bool TryCastSkillE(Vector3 desiredMoveDir)
+        {
+            if (_skillECooldownRemaining > 0f || IsInHitstun || IsPlunging)
+            {
+                return false;
+            }
+
+            // Cancel active normal attack or non-invincible dash so zero-windup Skill E fires immediately
+            CancelNormalAttackAndResetCombo();
+            if (_isDashing && !_isPerfectDodging)
+            {
+                EndDashState();
+            }
+
+            // Auto-face enemy if within 5.0m range so Skill E reliably cleaves toward enemy
+            if (targetEnemy != null && GetSurfaceGapToEnemy() <= forceFaceMaxRange)
+            {
+                Vector3 toEnemy = targetEnemy.transform.position - transform.position;
+                toEnemy.y = 0f;
+                if (toEnemy.sqrMagnitude > 0.0001f)
+                {
+                    transform.rotation = Quaternion.LookRotation(toEnemy.normalized, Vector3.up);
+                }
+            }
+            else if (desiredMoveDir.sqrMagnitude > 0.001f)
+            {
+                transform.rotation = Quaternion.LookRotation(desiredMoveDir, Vector3.up);
+            }
+
+            _skillECooldownRemaining = skillECooldown;
+            _skillEPoseTimer = skillEPoseDuration;
+
+            // Base cast energy + instant 70% opacity bright blue ground hitbox projection
+            AddUltimateEnergy(skillECastEnergyGain);
+
+            if (_skillGroundProjector != null)
+            {
+                _skillGroundProjector.Show(
+                    transform.position,
+                    transform.forward,
+                    attackBoxForwardOffset,
+                    skillEBoxWidth,
+                    skillEBoxLength,
+                    BlueHitboxGroundColor,
+                    0.017f);
+                _skillBoxDisplayTimer = 0.24f;
+            }
+
+            // Instant zero-windup hit check against enemy
+            if (targetEnemy != null)
+            {
+                bool hit = GroundHitboxProjector.CuboidOverlapsVerticalCylinder(
+                    transform.position,
+                    transform.forward,
+                    attackBoxForwardOffset,
+                    skillEBoxWidth,
+                    skillEBoxLength,
+                    Mathf.Max(0f, transform.position.y - 0.1f),
+                    skillEBoxHeight,
+                    targetEnemy.transform.position,
+                    targetEnemy.bodyRadius,
+                    targetEnemy.bodyHeight);
+
+                if (hit)
+                {
+                    targetEnemy.ReceivePlayerAttack(transform.position, skillEDamage, skillEToughnessBreak, true);
+                    AddUltimateEnergy(skillEHitEnergyGain);
+                }
+            }
+
+            OnSkillECast?.Invoke();
+            return true;
+        }
+
+        private void StartPerfectCounter()
+        {
+            // Transition atomically from _isPerfectDodging -> _counterPhase = Rushing so IsInvincible never drops!
+            _counterPhase = CounterPhase.Rushing;
+            _counterPhaseTimer = 0f;
+
+            _isDashing = false;
+            _isPerfectDodging = false;
+            _lastDashEndTime = Time.time;
+            CancelNormalAttackAndResetCombo();
+
+            FaceEnemyImmediately();
+
+            // If already right in front of the enemy (<= 0.16m gap), execute the fast counter slash immediately
+            if (GetSurfaceGapToEnemy() <= snapLockedGap + 0.06f)
+            {
+                BeginPerfectCounterStrike();
+            }
+        }
+
+        private void UpdatePerfectCounter(float dt)
+        {
+            _counterPhaseTimer += dt;
+
+            if (_counterPhase == CounterPhase.Rushing)
+            {
+                FaceEnemyImmediately();
+
+                Vector3 rushDir = transform.forward;
+                if (targetEnemy != null)
+                {
+                    Vector3 toEnemy = targetEnemy.transform.position - transform.position;
+                    toEnemy.y = 0f;
+                    if (toEnemy.sqrMagnitude > 0.0001f)
+                    {
+                        rushDir = toEnemy.normalized;
+                    }
+                }
+
+                Vector3 moveDelta = rushDir * (perfectCounterRushSpeed * dt);
+                moveDelta = ConstrainHorizontalDeltaAgainstEnemy(transform.position, moveDelta, true, false);
+                _cc.Move(moveDelta + Vector3.up * (groundedStickVelocity * dt));
+
+                if (GetSurfaceGapToEnemy() <= snapLockedGap + 0.05f || _counterPhaseTimer >= perfectCounterMaxRushTime)
+                {
+                    BeginPerfectCounterStrike();
+                }
+            }
+            else if (_counterPhase == CounterPhase.Striking)
+            {
+                _planarVelocity = Vector3.zero;
+                _cc.Move(Vector3.up * (groundedStickVelocity * dt));
+
+                if (_counterPhaseTimer >= perfectCounterStrikeDuration)
+                {
+                    if (_attackGroundProjector != null)
+                    {
+                        _attackGroundProjector.Hide();
+                    }
+                    _counterPhase = CounterPhase.None;
+                    _counterPhaseTimer = 0f;
+                }
+            }
+        }
+
+        private void BeginPerfectCounterStrike()
+        {
+            _counterPhase = CounterPhase.Striking;
+            _counterPhaseTimer = 0f;
+            _planarVelocity = Vector3.zero;
+
+            FaceEnemyImmediately();
+
+            // Show 70% opacity bright blue ground hitbox projection for Perfect Counter
+            if (_attackGroundProjector != null)
+            {
+                _attackGroundProjector.Show(
+                    transform.position,
+                    transform.forward,
+                    attackBoxForwardOffset,
+                    perfectCounterBoxWidth,
+                    perfectCounterBoxLength,
+                    BlueHitboxGroundColor,
+                    0.017f);
+            }
+
+            // Single high-damage, high-toughness-break hit check
+            if (targetEnemy != null)
+            {
+                bool hit = GroundHitboxProjector.CuboidOverlapsVerticalCylinder(
+                    transform.position,
+                    transform.forward,
+                    attackBoxForwardOffset,
+                    perfectCounterBoxWidth,
+                    perfectCounterBoxLength,
+                    transform.position.y,
+                    attackHandHeight + 0.15f,
+                    targetEnemy.transform.position,
+                    targetEnemy.bodyRadius,
+                    targetEnemy.bodyHeight);
+
+                if (hit)
+                {
+                    targetEnemy.ReceivePlayerAttack(transform.position, perfectCounterDamage, perfectCounterToughnessBreak, true);
+                    AddUltimateEnergy(perfectCounterEnergyGain);
+                }
+            }
+
+            OnPerfectCounterStrike?.Invoke();
+        }
+
+        private void FaceEnemyImmediately()
+        {
+            if (targetEnemy == null) return;
+            Vector3 toEnemy = targetEnemy.transform.position - transform.position;
+            toEnemy.y = 0f;
+            if (toEnemy.sqrMagnitude > 0.0001f)
+            {
+                transform.rotation = Quaternion.LookRotation(toEnemy.normalized, Vector3.up);
+            }
+        }
+
+        public float GetSurfaceGapToEnemy()
+        {
+            if (targetEnemy == null) return float.PositiveInfinity;
+            Vector3 diff = transform.position - targetEnemy.transform.position;
+            diff.y = 0f;
+            float sumRadii = BodyRadius + targetEnemy.bodyRadius;
+            return diff.magnitude - sumRadii;
+        }
+
+        private void TeleportCharacter(Vector3 targetWorldPos)
+        {
+            bool wasEnabled = _cc != null && _cc.enabled;
+            if (wasEnabled) _cc.enabled = false;
+            transform.position = targetWorldPos;
+            if (wasEnabled) _cc.enabled = true;
+        }
+
+        private Vector3 ConstrainHorizontalDeltaAgainstEnemy(Vector3 currentPos, Vector3 deltaXZ, bool isAttackStep, bool allowDashSlide)
+        {
+            if (targetEnemy == null) return deltaXZ;
+            if (currentPos.y >= targetEnemy.bodyHeight) return deltaXZ;
+
+            Vector3 enemyPos = targetEnemy.transform.position;
+            float sumRadii = BodyRadius + targetEnemy.bodyRadius;
+
+            Vector3 curOffset = currentPos - enemyPos;
+            curOffset.y = 0f;
+            float curCenterDist = curOffset.magnitude;
+            float curGap = curCenterDist - sumRadii;
+
+            float minGap = isAttackStep
+                ? snapLockedGap
+                : (curGap < wasdCollisionGap ? Mathf.Max(snapLockedGap, curGap) : wasdCollisionGap);
+
+            float minCenterDist = sumRadii + minGap;
+
+            Vector3 proposedOffset = curOffset + new Vector3(deltaXZ.x, 0f, deltaXZ.z);
+            float proposedDist = proposedOffset.magnitude;
+
+            if (proposedDist >= minCenterDist)
+            {
+                return deltaXZ;
+            }
+
+            if (allowDashSlide && deltaXZ.sqrMagnitude > 0.0001f && curOffset.sqrMagnitude > 0.0001f)
+            {
+                Vector3 radialOut = curOffset.normalized;
+                Vector3 moveDir = new Vector3(deltaXZ.x, 0f, deltaXZ.z).normalized;
+                if (Vector3.Dot(moveDir, -radialOut) > 0.96f)
+                {
+                    Vector3 tangent = new Vector3(radialOut.z, 0f, -radialOut.x);
+                    proposedOffset += tangent * (deltaXZ.magnitude * 0.45f);
+                }
+            }
+
+            Vector3 clampedDir;
+            if (proposedOffset.sqrMagnitude > 0.0001f)
+                clampedDir = proposedOffset.normalized;
+            else if (curOffset.sqrMagnitude > 0.0001f)
+                clampedDir = curOffset.normalized;
+            else
+                clampedDir = Vector3.back;
+
+            Vector3 resolvedOffset = clampedDir * minCenterDist;
+            Vector3 resolvedDelta = resolvedOffset - curOffset;
+            return new Vector3(resolvedDelta.x, 0f, resolvedDelta.z);
+        }
+
+        public static Vector2 ReadWasdInput()
+        {
+            float x = 0f;
+            float y = 0f;
+
+            if (Input.GetKey(KeyCode.D)) x += 1f;
+            if (Input.GetKey(KeyCode.A)) x -= 1f;
+            if (Input.GetKey(KeyCode.W)) y += 1f;
+            if (Input.GetKey(KeyCode.S)) y -= 1f;
+
+            Vector2 input = new Vector2(x, y);
+            if (input.sqrMagnitude > 1f)
+            {
+                input.Normalize();
+            }
+            return input;
+        }
+
+        private Vector3 ComputeCameraRelativeDirection(Vector2 moveInput)
+        {
+            if (moveInput.sqrMagnitude < 0.001f)
+            {
+                return Vector3.zero;
+            }
+
+            Vector3 camForward;
+            Vector3 camRight;
+
+            if (cameraController != null)
+            {
+                camForward = cameraController.GetPlanarForward();
+                camRight = cameraController.GetPlanarRight();
+            }
+            else if (Camera.main != null)
+            {
+                camForward = Camera.main.transform.forward;
+                camForward.y = 0f;
+                camForward = camForward.sqrMagnitude > 0.0001f ? camForward.normalized : Vector3.forward;
+
+                camRight = Camera.main.transform.right;
+                camRight.y = 0f;
+                camRight = camRight.sqrMagnitude > 0.0001f ? camRight.normalized : Vector3.right;
+            }
+            else
+            {
+                camForward = Vector3.forward;
+                camRight = Vector3.right;
+            }
+
+            Vector3 dir = camForward * moveInput.y + camRight * moveInput.x;
+            return dir.sqrMagnitude > 0.0001f ? dir.normalized : Vector3.zero;
+        }
+
+        private void UpdateGroundedStatus()
+        {
+            bool ccGrounded = _cc.isGrounded;
+            if (!ccGrounded && _verticalVelocity <= 0.05f)
+            {
+                Vector3 sphereOrigin = transform.position + Vector3.up * (_cc.radius + 0.1f);
+                RaycastHit[] hits = Physics.SphereCastAll(
+                    sphereOrigin,
+                    _cc.radius * 0.88f,
+                    Vector3.down,
+                    0.15f,
+                    ~0,
+                    QueryTriggerInteraction.Ignore);
+
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    if (hits[i].collider != _cc && !hits[i].transform.IsChildOf(transform))
+                    {
+                        ccGrounded = true;
+                        break;
+                    }
+                }
+            }
+
+            _isGrounded = ccGrounded;
+            if (_isGrounded && _verticalVelocity <= 0.05f)
+            {
+                OnLandedOnGround();
+            }
+        }
+
+        private void OnLandedOnGround()
+        {
+            _isGrounded = true;
+            _lastGroundedTime = Time.time;
+            _jumpedSinceGrounded = false;
+            _hasDoubleJumped = false;
+            _isInDoubleJumpArc = false;
+        }
+
+        public float MeasureDistanceToGroundBelow()
+        {
+            if (_isGrounded) return 0f;
+
+            const float originLift = 0.15f;
+            Vector3 origin = transform.position + Vector3.up * originLift;
+
+            RaycastHit[] hits = Physics.SphereCastAll(
+                origin,
+                _cc != null ? _cc.radius * 0.6f : 0.2f,
+                Vector3.down,
+                500f,
+                ~0,
+                QueryTriggerInteraction.Ignore);
+
+            float closest = float.PositiveInfinity;
+            for (int i = 0; i < hits.Length; i++)
+            {
+                Collider col = hits[i].collider;
+                if (col == null || col == _cc || hits[i].transform.IsChildOf(transform))
+                    continue;
+                if (col.gameObject.name.StartsWith("AirWall"))
+                    continue;
+
+                if (hits[i].distance < closest)
+                {
+                    closest = hits[i].distance;
+                }
+            }
+
+            if (float.IsPositiveInfinity(closest))
+            {
+                return Mathf.Max(0f, transform.position.y);
+            }
+
+            return Mathf.Max(0f, closest - originLift);
+        }
+
+        private void HandleLeftClick(Vector3 desiredMoveDir)
+        {
+            // Requirement 2: Clicking LMB during Perfect Dodge immediately cancels Perfect Dodge and launches Perfect Counter!
+            if (_isPerfectDodging)
+            {
+                StartPerfectCounter();
+                return;
+            }
+
+            // Airborne Left Click:
+            if (!_isGrounded)
+            {
+                if (!IsPlunging && _heightAboveGround > plungeHeightThreshold)
+                {
+                    StartPlungeAttack();
+                }
+                return;
+            }
+
+            // Grounded Left Click: perform grounded normal attack
+            if (!_isDashing)
+            {
+                HandleGroundedNormalAttackInput(desiredMoveDir);
+            }
+        }
+
+        private void HandleGroundedNormalAttackInput(Vector3 desiredMoveDir)
+        {
+            if (_isNormalAttacking)
+            {
+                if (_comboStage > 0 && _comboStage < maxComboStages && _attackTimer >= 0.03f)
+                {
+                    _queuedNextAttack = true;
+                }
+                return;
+            }
+
+            if (_comboStage > 0 && _comboStage < maxComboStages && _comboWindowTimer <= comboLinkWindow)
+            {
+                StartComboStage(_comboStage + 1, desiredMoveDir);
+            }
+            else
+            {
+                StartComboStage(1, desiredMoveDir);
+            }
+        }
+
+        private void StartComboStage(int stage, Vector3 desiredMoveDir)
+        {
+            ApplyAttackMagnetismBeforeSwing(desiredMoveDir);
+
+            _comboStage = Mathf.Clamp(stage, 1, maxComboStages);
+            _isNormalAttacking = true;
+            _attackTimer = 0f;
+            _queuedNextAttack = false;
+            _comboWindowTimer = 0f;
+            _firedSwingJudgmentForCurrentStage = false;
+
+            _attackStepTargetDist = (_comboStage >= maxComboStages) ? stage5StepDistance : stage1To4StepDistance;
+            _attackStepMovedDist = 0f;
+
+            if (_attackGroundProjector != null)
+            {
+                _attackGroundProjector.Hide();
+            }
+
+            UpdateAttackSubPhaseMetrics();
+        }
+
+        private void ApplyAttackMagnetismBeforeSwing(Vector3 desiredMoveDir)
+        {
+            if (targetEnemy != null)
+            {
+                Vector3 enemyPos = targetEnemy.transform.position;
+                Vector3 fromEnemy = transform.position - enemyPos;
+                fromEnemy.y = 0f;
+
+                float sumRadii = BodyRadius + targetEnemy.bodyRadius;
+                float gap = fromEnemy.magnitude - sumRadii;
+
+                if (gap >= (snapLockedGap - 0.04f) && gap <= snapMaxRange)
+                {
+                    Vector3 radialOut = fromEnemy.sqrMagnitude > 0.0001f ? fromEnemy.normalized : -targetEnemy.transform.forward;
+                    Vector3 snapPos = enemyPos + radialOut * (sumRadii + snapLockedGap);
+                    snapPos.y = transform.position.y;
+                    TeleportCharacter(snapPos);
+                    transform.rotation = Quaternion.LookRotation(-radialOut, Vector3.up);
+                    return;
+                }
+
+                if (gap < snapLockedGap)
+                {
+                    FaceEnemyImmediately();
+                    return;
+                }
+
+                if (gap > snapMaxRange && gap <= forceFaceMaxRange)
+                {
+                    FaceEnemyImmediately();
+                    return;
+                }
+            }
+
+            if (desiredMoveDir.sqrMagnitude > 0.001f)
+            {
+                transform.rotation = Quaternion.LookRotation(desiredMoveDir, Vector3.up);
+            }
+        }
+
+        public void CancelNormalAttackAndResetCombo()
+        {
+            _isNormalAttacking = false;
+            _queuedNextAttack = false;
+            _comboStage = 0;
+            _attackTimer = 0f;
+            _comboWindowTimer = 0f;
+            _firedSwingJudgmentForCurrentStage = false;
+            _attackStepTargetDist = 0f;
+            _attackStepMovedDist = 0f;
+            AttackSubPhase = NormalAttackSubPhase.None;
+            AttackSubPhaseProgress = 0f;
+
+            if (_attackGroundProjector != null && !IsExecutingPerfectCounter)
+            {
+                _attackGroundProjector.Hide();
+            }
+        }
+
+        private void GetStagePhaseDurations(int stage, out float windup, out float swing, out float recovery)
+        {
+            if (stage >= maxComboStages)
+            {
+                windup = stage5ChargeWindup;
+                swing = stage5SwingActive;
+                recovery = stage5Recovery;
+            }
+            else
+            {
+                windup = normalSwingWindup;
+                swing = normalSwingActive;
+                recovery = normalSwingRecovery;
+            }
+        }
+
+        private void GetStageHitboxDimensions(int stage, out float boxWidth, out float boxLength)
+        {
+            if (stage >= maxComboStages)
+            {
+                boxWidth = stage5AttackBoxWidth;
+                boxLength = stage5AttackBoxLength;
+            }
+            else
+            {
+                boxWidth = normalAttackBoxWidth;
+                boxLength = normalAttackBoxLength;
+            }
+        }
+
+        private Vector3 UpdateNormalAttack(float dt)
+        {
+            if (_isNormalAttacking)
+            {
+                if (!_isGrounded)
+                {
+                    CancelNormalAttackAndResetCombo();
+                    return Vector3.zero;
+                }
+
+                _attackTimer += dt;
+                GetStagePhaseDurations(_comboStage, out float windup, out float swing, out float recovery);
+                float activeEnd = windup + swing;
+                float totalDuration = activeEnd + recovery;
+
+                float stepPhaseT = activeEnd > 0.0001f ? Mathf.Clamp01(_attackTimer / activeEnd) : 1f;
+                float easedStepT = 1f - (1f - stepPhaseT) * (1f - stepPhaseT);
+                float desiredMoved = _attackStepTargetDist * easedStepT;
+                float stepDeltaMag = Mathf.Max(0f, desiredMoved - _attackStepMovedDist);
+                _attackStepMovedDist += stepDeltaMag;
+                Vector3 stepDelta = transform.forward * stepDeltaMag;
+
+                GetStageHitboxDimensions(_comboStage, out float boxW, out float boxL);
+
+                if (!_firedSwingJudgmentForCurrentStage && _attackTimer >= windup)
+                {
+                    _firedSwingJudgmentForCurrentStage = true;
+                    OnNormalAttackSwing?.Invoke(_comboStage);
+                    PerformNormalAttackSingleHitCheck(boxW, boxL);
+                }
+
+                bool showBlueBox = _attackTimer >= windup && _attackTimer <= Mathf.Min(totalDuration, activeEnd + 0.05f);
+                if (_attackGroundProjector != null)
+                {
+                    if (showBlueBox)
+                    {
+                        _attackGroundProjector.Show(
+                            transform.position,
+                            transform.forward,
+                            attackBoxForwardOffset,
+                            boxW,
+                            boxL,
+                            BlueHitboxGroundColor,
+                            0.016f);
+                    }
+                    else
+                    {
+                        _attackGroundProjector.Hide();
+                    }
+                }
+
+                if (_attackTimer >= totalDuration)
+                {
+                    if (_attackGroundProjector != null) _attackGroundProjector.Hide();
+
+                    if (_queuedNextAttack && _comboStage < maxComboStages)
+                    {
+                        Vector2 rawInput = ReadWasdInput();
+                        Vector3 nextAimDir = ComputeCameraRelativeDirection(rawInput);
+                        StartComboStage(_comboStage + 1, nextAimDir);
+                        return stepDelta;
+                    }
+
+                    _isNormalAttacking = false;
+                    _queuedNextAttack = false;
+                    AttackSubPhase = NormalAttackSubPhase.None;
+                    AttackSubPhaseProgress = 0f;
+
+                    if (_comboStage >= maxComboStages)
+                    {
+                        _comboStage = 0;
+                        _comboWindowTimer = 0f;
+                    }
+                    else
+                    {
+                        _comboWindowTimer = 0f;
+                    }
+                }
+                else
+                {
+                    UpdateAttackSubPhaseMetrics();
+                }
+
+                return stepDelta;
+            }
+
+            if (_comboStage > 0)
+            {
+                if (!_isGrounded)
+                {
+                    CancelNormalAttackAndResetCombo();
+                    return Vector3.zero;
+                }
+
+                _comboWindowTimer += dt;
+                if (_comboWindowTimer > comboLinkWindow)
+                {
+                    _comboStage = 0;
+                    _comboWindowTimer = 0f;
+                }
+            }
+
+            return Vector3.zero;
+        }
+
+        private void PerformNormalAttackSingleHitCheck(float boxWidth, float boxLength)
+        {
+            if (targetEnemy == null) return;
+
+            bool hitEnemy = GroundHitboxProjector.CuboidOverlapsVerticalCylinder(
+                transform.position,
+                transform.forward,
+                attackBoxForwardOffset,
+                boxWidth,
+                boxLength,
+                transform.position.y,
+                attackHandHeight,
+                targetEnemy.transform.position,
+                targetEnemy.bodyRadius,
+                targetEnemy.bodyHeight);
+
+            if (hitEnemy)
+            {
+                bool isFinisher = _comboStage >= maxComboStages;
+                float dmg = isFinisher ? normalStage5Damage : normalStage1To4Damage;
+                float tough = isFinisher ? normalStage5ToughnessBreak : normalStage1To4ToughnessBreak;
+                float energy = isFinisher ? normalStage5EnergyGain : normalStage1To4EnergyGain;
+
+                targetEnemy.ReceivePlayerAttack(transform.position, dmg, tough, isFinisher);
+                AddUltimateEnergy(energy);
+            }
+        }
+
+        private void UpdateAttackSubPhaseMetrics()
+        {
+            if (!_isNormalAttacking)
+            {
+                AttackSubPhase = NormalAttackSubPhase.None;
+                AttackSubPhaseProgress = 0f;
+                return;
+            }
+
+            GetStagePhaseDurations(_comboStage, out float windup, out float swing, out float recovery);
+            if (_attackTimer < windup)
+            {
+                AttackSubPhase = NormalAttackSubPhase.Windup;
+                AttackSubPhaseProgress = windup > 0.0001f ? Mathf.Clamp01(_attackTimer / windup) : 1f;
+            }
+            else if (_attackTimer < windup + swing)
+            {
+                AttackSubPhase = NormalAttackSubPhase.Swing;
+                AttackSubPhaseProgress = swing > 0.0001f ? Mathf.Clamp01((_attackTimer - windup) / swing) : 1f;
+            }
+            else
+            {
+                AttackSubPhase = NormalAttackSubPhase.Recovery;
+                AttackSubPhaseProgress = recovery > 0.0001f ? Mathf.Clamp01((_attackTimer - windup - swing) / recovery) : 1f;
+            }
+        }
+
+        public void ApplyHitFromEnemy(Vector3 enemyWorldPos, Vector3 enemyAttackForward)
+        {
+            if (IsInvincible) return;
+
+            CancelNormalAttackAndResetCombo();
+
+            if (_isDashing)
+            {
+                EndDashState();
+            }
+
+            _plungePhase = PlungePhase.None;
+            _isFastRunning = false;
+            _planarVelocity = Vector3.zero;
+
+            Vector3 kbDir = transform.position - enemyWorldPos;
+            kbDir.y = 0f;
+            if (kbDir.sqrMagnitude < 0.0001f)
+            {
+                kbDir = enemyAttackForward;
+                kbDir.y = 0f;
+            }
+            _hitKnockbackDir = kbDir.sqrMagnitude > 0.0001f ? kbDir.normalized : Vector3.back;
+            transform.rotation = Quaternion.LookRotation(-_hitKnockbackDir, Vector3.up);
+
+            _hitstunTimer = hitstunDuration;
+            _hitstunElapsed = 0f;
+            _hitKnockbackMoved = 0f;
+
+            OnPlayerHit?.Invoke();
+        }
+
+        private void UpdateHitstun(float dt)
+        {
+            _hitstunTimer = Mathf.Max(0f, _hitstunTimer - dt);
+            _hitstunElapsed += dt;
+
+            float kbT = hitKnockbackMoveTime > 0.001f ? Mathf.Clamp01(_hitstunElapsed / hitKnockbackMoveTime) : 1f;
+            float easedKbT = 1f - Mathf.Pow(1f - kbT, 2.5f);
+            float targetKbDist = hitKnockbackDistance * easedKbT;
+            float kbDeltaMag = Mathf.Max(0f, targetKbDist - _hitKnockbackMoved);
+            _hitKnockbackMoved += kbDeltaMag;
+
+            Vector3 horizDelta = _hitKnockbackDir * kbDeltaMag;
+            horizDelta = ConstrainHorizontalDeltaAgainstEnemy(transform.position, horizDelta, false, false);
+
+            float deltaY;
+            if (_isGrounded && _verticalVelocity <= 0f)
+            {
+                _verticalVelocity = groundedStickVelocity;
+                deltaY = _verticalVelocity * dt;
+            }
+            else
+            {
+                deltaY = (_verticalVelocity + 0.5f * gravity * dt) * dt;
+                _verticalVelocity += gravity * dt;
+            }
+
+            _cc.Move(horizDelta + Vector3.up * deltaY);
+            if (_cc.isGrounded && _verticalVelocity <= 0f)
+            {
+                OnLandedOnGround();
+            }
+        }
+
+        private void StartPlungeAttack()
+        {
+            CancelNormalAttackAndResetCombo();
+            if (_isDashing)
+            {
+                EndDashState();
+            }
+            _planarVelocity = Vector3.zero;
+            _verticalVelocity = 0f;
+            _plungePhase = PlungePhase.Windup;
+            _plungePhaseTimer = 0f;
+        }
+
+        private void UpdatePlungeAttack(float dt)
+        {
+            _plungePhaseTimer += dt;
+
+            switch (_plungePhase)
+            {
+                case PlungePhase.Windup:
+                    _planarVelocity = Vector3.zero;
+                    _verticalVelocity = 0f;
+                    if (_plungePhaseTimer >= plungeWindupDuration)
+                    {
+                        _plungePhase = PlungePhase.Diving;
+                        _plungePhaseTimer = 0f;
+                    }
+                    break;
+
+                case PlungePhase.Diving:
+                    _planarVelocity = Vector3.zero;
+                    _verticalVelocity = plungeFallSpeed;
+                    Vector3 slideDelta = ConstrainHorizontalDeltaAgainstEnemy(transform.position, Vector3.zero, false, true);
+                    _cc.Move(slideDelta + Vector3.up * (_verticalVelocity * dt));
+
+                    UpdateGroundedStatus();
+                    if (_isGrounded || _cc.isGrounded)
+                    {
+                        OnLandedOnGround();
+                        _verticalVelocity = groundedStickVelocity;
+                        _isFastRunning = false;
+                        _plungePhase = PlungePhase.Recovery;
+                        _plungePhaseTimer = 0f;
+                        OnPlungeImpact?.Invoke(transform.position);
+
+                        // Plunge AoE hit check (3.6m radius around landing point)
+                        if (targetEnemy != null && GetSurfaceGapToEnemy() <= 3.6f)
+                        {
+                            targetEnemy.ReceivePlayerAttack(transform.position, plungeDamage, plungeToughnessBreak, true);
+                            AddUltimateEnergy(plungeEnergyGain);
+                        }
+                    }
+                    break;
+
+                case PlungePhase.Recovery:
+                    _planarVelocity = Vector3.zero;
+                    _verticalVelocity = groundedStickVelocity;
+                    _cc.Move(Vector3.up * (_verticalVelocity * dt));
+                    if (_plungePhaseTimer >= plungeLandingRecovery)
+                    {
+                        _plungePhase = PlungePhase.None;
+                        _plungePhaseTimer = 0f;
+                    }
+                    break;
+            }
+        }
+
+        private void HandleSpacePressed()
+        {
+            bool canGroundJump = (_isGrounded || (Time.time - _lastGroundedTime) <= coyoteTime) && !_jumpedSinceGrounded;
+            if (canGroundJump)
+            {
+                _lastJumpPressedTime = Time.time;
+                return;
+            }
+
+            if (!_isGrounded && !_hasDoubleJumped)
+            {
+                ExecuteDoubleJump();
+            }
+        }
+
+        private void ExecuteGroundJump()
+        {
+            CancelNormalAttackAndResetCombo();
+
+            _verticalVelocity = Mathf.Sqrt(2f * Mathf.Abs(gravity) * CurrentJumpHeight);
+            _isGrounded = false;
+            _jumpedSinceGrounded = true;
+            _hasDoubleJumped = false;
+            _isInDoubleJumpArc = false;
+            _lastGroundedTime = -10f;
+            _lastJumpPressedTime = -10f;
+
+            if (_isDashing)
+            {
+                EndDashState();
+                _planarVelocity = _dashDirection * CurrentTargetRunSpeed;
+            }
+        }
+
+        private void ExecuteDoubleJump()
+        {
+            CancelNormalAttackAndResetCombo();
+
+            _verticalVelocity = Mathf.Sqrt(2f * Mathf.Abs(gravity) * CurrentJumpHeight);
+            _isGrounded = false;
+            _jumpedSinceGrounded = true;
+            _hasDoubleJumped = true;
+            _isInDoubleJumpArc = true;
+            _lastJumpPressedTime = -10f;
+
+            if (_isDashing)
+            {
+                EndDashState();
+            }
+
+            OnDoubleJump?.Invoke(transform.position);
+        }
+
+        private void HandleRightClickInput(Vector3 desiredMoveDir)
+        {
+            if (!_isGrounded)
+            {
+                return;
+            }
+
+            if (_isStaminaExhausted)
+            {
+                if (Input.GetMouseButtonDown(1))
+                {
+                    OnBlockedExhaustedRightClick?.Invoke();
+                }
+                return;
+            }
+
+            if (Input.GetMouseButtonDown(1))
+            {
+                if (_isNormalAttacking || _comboStage > 0)
+                {
+                    CancelNormalAttackAndResetCombo();
+                }
+
+                TryStartDash(desiredMoveDir);
+            }
+        }
+
+        public bool TryStartDash(Vector3 desiredMoveDir)
+        {
+            if (!_isGrounded || _isStaminaExhausted || IsPlunging || _isDashing || IsInHitstun || IsExecutingPerfectCounter)
+            {
+                return false;
+            }
+
+            if (Time.time - _lastDashStartTime < dashCooldown)
+            {
+                return false;
+            }
+
+            if (desiredMoveDir.sqrMagnitude > 0.001f)
+            {
+                _isBackwardDash = false;
+                _dashDirection = desiredMoveDir.normalized;
+                _currentDashDistance = forwardDashDistance;
+                transform.rotation = Quaternion.LookRotation(_dashDirection, Vector3.up);
+                _isFastRunning = true;
+            }
+            else
+            {
+                _isBackwardDash = true;
+                Vector3 backDir = -transform.forward;
+                backDir.y = 0f;
+                _dashDirection = backDir.sqrMagnitude > 0.001f ? backDir.normalized : Vector3.back;
+                _currentDashDistance = backwardDashDistance;
+                _isFastRunning = false;
+            }
+
+            bool perfect = targetEnemy != null && targetEnemy.CheckPerfectDodgeCondition(
+                transform.position,
+                _dashDirection,
+                _currentDashDistance,
+                BodyRadius);
+
+            _isDashing = true;
+            _isPerfectDodging = perfect;
+            _activeDashDuration = perfect ? perfectDodgeDuration : dashDuration;
+            _dashTimer = 0f;
+            _lastDashStartTime = Time.time;
+
+            if (perfect)
+            {
+                OnPerfectDodgeTriggered?.Invoke();
+            }
+
+            return true;
+        }
+
+        private void EndDashState()
+        {
+            if (_isDashing)
+            {
+                _isDashing = false;
+                _isPerfectDodging = false;
+                _lastDashEndTime = Time.time;
+            }
+        }
+
+        private void UpdateDash(float dt, Vector3 desiredMoveDir, bool hasMoveInput)
+        {
+            _dashTimer += dt;
+            float duration = Mathf.Max(0.05f, _activeDashDuration);
+            float t = Mathf.Clamp01(_dashTimer / duration);
+
+            float speedFactor = 2.4f * Mathf.Pow(1f - t, 1.4f);
+            float instantSpeed = (_currentDashDistance / duration) * speedFactor;
+
+            if (!_isPerfectDodging)
+            {
+                float postDashRunSpeed = jogSpeed * fastRunMultiplier;
+
+                if (!_isBackwardDash && hasMoveInput && t > 0.65f)
+                {
+                    instantSpeed = Mathf.Max(instantSpeed, postDashRunSpeed);
+                }
+            }
+
+            _planarVelocity = _dashDirection * instantSpeed;
+
+            if (_dashTimer >= duration)
+            {
+                EndDashState();
+
+                if (!_isBackwardDash && hasMoveInput)
+                {
+                    _planarVelocity = _dashDirection * CurrentTargetRunSpeed;
+                }
+                else
+                {
+                    _planarVelocity = Vector3.zero;
+                    if (!hasMoveInput)
+                    {
+                        _isFastRunning = false;
+                    }
+                }
+            }
+        }
+
+        private void UpdateNormalMovement(float dt, Vector3 desiredMoveDir, bool hasMoveInput)
+        {
+            if (!hasMoveInput)
+            {
+                _isFastRunning = false;
+            }
+
+            float targetSpeed = hasMoveInput ? CurrentTargetRunSpeed : 0f;
+            Vector3 targetVelocity = desiredMoveDir * targetSpeed;
+
+            float control = _isGrounded ? 1f : airControlFactor;
+            _planarVelocity = Vector3.MoveTowards(_planarVelocity, targetVelocity, acceleration * control * dt);
+
+            if (hasMoveInput)
+            {
+                Quaternion targetRot = Quaternion.LookRotation(desiredMoveDir, Vector3.up);
+                transform.rotation = Quaternion.RotateTowards(transform.rotation, targetRot, rotationSpeed * dt);
+            }
+        }
+
+        private float ComputeVerticalDisplacement(float dt)
+        {
+            bool canGroundJump = (_isGrounded || (Time.time - _lastGroundedTime) <= coyoteTime) && !_jumpedSinceGrounded;
+            bool bufferedJump = (Time.time - _lastJumpPressedTime) <= jumpBufferTime;
+
+            if (!_isPerfectDodging && canGroundJump && bufferedJump)
+            {
+                ExecuteGroundJump();
+                float jumpDeltaY = (_verticalVelocity + 0.5f * gravity * dt) * dt;
+                _verticalVelocity += gravity * dt;
+                return jumpDeltaY;
+            }
+
+            if (_isGrounded && _verticalVelocity < 0f)
+            {
+                _verticalVelocity = groundedStickVelocity;
+                return _verticalVelocity * dt;
+            }
+
+            float deltaY = (_verticalVelocity + 0.5f * gravity * dt) * dt;
+            _verticalVelocity += gravity * dt;
+            return deltaY;
+        }
+
+        private void UpdateStamina(float dt, bool hasMoveInput)
+        {
+            if (_currentStamina >= maxStamina || IsStaminaRegenBlockedByDash)
+            {
+                return;
+            }
+
+            bool isGroundedFastRunning = _isGrounded && hasMoveInput && _isFastRunning
+                                         && !IsPlunging && !IsInHitstun && !_isNormalAttacking && !IsExecutingPerfectCounter;
+            float regenRate = isGroundedFastRunning ? fastRunStaminaRegenPerSecond : staminaRegenPerSecond;
+
+            _currentStamina = Mathf.Min(maxStamina, _currentStamina + regenRate * dt);
+            if (_currentStamina >= maxStamina)
+            {
+                _currentStamina = maxStamina;
+                if (_isStaminaExhausted)
+                {
+                    _isStaminaExhausted = false;
+                    OnStaminaRefilledFromExhaustion?.Invoke();
+                }
+            }
+        }
+
+        private void UpdateStateEnum(bool hasMoveInput)
+        {
+            if (IsInHitstun)
+            {
+                CurrentState = CharacterActionState.Hitstun;
+            }
+            else if (IsExecutingPerfectCounter)
+            {
+                CurrentState = CharacterActionState.PerfectCounter;
+            }
+            else if (IsPlunging)
+            {
+                CurrentState = CharacterActionState.PlungeAttack;
+            }
+            else if (_isDashing)
+            {
+                if (_isPerfectDodging)
+                    CurrentState = CharacterActionState.PerfectDodge;
+                else
+                    CurrentState = _isBackwardDash ? CharacterActionState.DashBackward : CharacterActionState.DashForward;
+            }
+            else if (IsInSkillEPose)
+            {
+                CurrentState = CharacterActionState.SkillECast;
+            }
+            else if (!_isGrounded)
+            {
+                if (_verticalVelocity > 0.1f)
+                {
+                    CurrentState = _isInDoubleJumpArc ? CharacterActionState.DoubleJump : CharacterActionState.Jump;
+                }
+                else
+                {
+                    CurrentState = CharacterActionState.Fall;
+                }
+            }
+            else if (_isNormalAttacking)
+            {
+                CurrentState = CharacterActionState.NormalAttack;
+            }
+            else if (hasMoveInput || _planarVelocity.sqrMagnitude > 0.15f)
+            {
+                CurrentState = _isFastRunning ? CharacterActionState.FastRun : CharacterActionState.Jog;
+            }
+            else
+            {
+                CurrentState = CharacterActionState.Idle;
+            }
+        }
+    }
+}
