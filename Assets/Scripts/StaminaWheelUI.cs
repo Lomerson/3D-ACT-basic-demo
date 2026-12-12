@@ -31,6 +31,7 @@ namespace ActionDemo
 
         // Palette tokens (BotW Stamina Wheel inspired)
         private static readonly Color BotwGreen = new Color(0.28f, 0.95f, 0.42f, 1f);
+        private static readonly Color BotwEnhancedGlowGreen = new Color(0.42f, 1.00f, 0.56f, 1f);
         private static readonly Color BotwLowAmber = new Color(1.00f, 0.62f, 0.18f, 1f);
         private static readonly Color BotwExhaustedRedA = new Color(1.00f, 0.25f, 0.20f, 1f);
         private static readonly Color BotwExhaustedRedB = new Color(1.00f, 0.52f, 0.34f, 1f);
@@ -328,6 +329,15 @@ namespace ActionDemo
                 caption = player.IsStaminaRegenBlockedByDash ? "耗尽 · 停回" : "耗尽 · 禁右键";
                 captionColor = new Color(1f, 0.44f, 0.38f, 1f);
             }
+            else if (player.IsEnhanced1)
+            {
+                ringColor = normalized <= 0.25f ? BotwLowAmber : BotwEnhancedGlowGreen;
+                if (normalized < 0.999f && player.IsStaminaRegenBlockedByDash)
+                    caption = "强化1 · 停回";
+                else
+                    caption = "强化1";
+                captionColor = new Color(1f, 0.90f, 0.38f, 1f);
+            }
             else
             {
                 ringColor = normalized <= 0.25f ? BotwLowAmber : BotwGreen;
@@ -388,7 +398,7 @@ namespace ActionDemo
 
             if (canvasGroup != null)
             {
-                bool activeAttention = player.IsStaminaExhausted || normalized < 0.999f || _refillPopTimer > 0f;
+                bool activeAttention = player.IsEnhanced1 || player.IsStaminaExhausted || normalized < 0.999f || _refillPopTimer > 0f;
                 float targetAlpha = activeAttention ? 1.0f : 0.84f;
                 canvasGroup.alpha = Mathf.MoveTowards(canvasGroup.alpha, targetAlpha, 4f * dt);
             }

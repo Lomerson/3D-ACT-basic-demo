@@ -4,7 +4,7 @@ using UnityEngine;
 namespace ActionDemo
 {
     /// <summary>
-    /// Procedural character pose animator, 5-stage normal attack arm-swing
+    /// Procedural character pose animator, cape "1" badge controller, 5-stage normal attack arm-swing
     /// (Minecraft-style swing for stages 1-4; charge-up + heavy swing + extended recovery for stage 5),
     /// and procedural action VFX (double-jump air ring, stage-5 slash wave, and plunge shockwave).
     /// </summary>
@@ -19,6 +19,7 @@ namespace ActionDemo
         public Transform leftLegPivot;
         public Transform rightLegPivot;
         public Transform scarfPivot;
+        public GameObject capeBadge1;
         public TrailRenderer[] dashTrails;
 
         private float _runCycle;
@@ -79,7 +80,14 @@ namespace ActionDemo
                 _baseRootLocalPos = visualRoot.localPosition;
             }
 
+            if (capeBadge1 == null && scarfPivot != null)
+            {
+                Transform found = scarfPivot.Find("CrimsonScarf/CapeBadge1");
+                if (found != null) capeBadge1 = found.gameObject;
+            }
+
             EnsureAttackHandVisuals();
+            UpdateCapeBadgeVisibility();
             SetTrailsEmitting(false);
         }
 
@@ -142,12 +150,15 @@ namespace ActionDemo
             float dt = Time.deltaTime;
             CharacterActionState state = controller.CurrentState;
 
+            UpdateCapeBadgeVisibility();
+
             bool showDashTrails = state == CharacterActionState.DashForward
                                   || state == CharacterActionState.DashBackward
                                   || state == CharacterActionState.PerfectDodge
                                   || state == CharacterActionState.PerfectCounter
                                   || state == CharacterActionState.SkillECast
-                                  || state == CharacterActionState.PlungeAttack;
+                                  || state == CharacterActionState.PlungeAttack
+                                  || state == CharacterActionState.EnhancedRun;
             SetTrailsEmitting(showDashTrails);
 
             float targetBodyPitch = 0f;
@@ -176,8 +187,10 @@ namespace ActionDemo
 
                 case CharacterActionState.Jog:
                 case CharacterActionState.FastRun:
+                case CharacterActionState.EnhancedRun:
                     ApplyRunningLegsAndArms(
                         dt,
+                        state == CharacterActionState.EnhancedRun,
                         state == CharacterActionState.FastRun,
                         out targetBodyPitch,
                         out bobOffset,
@@ -195,6 +208,7 @@ namespace ActionDemo
                     {
                         ApplyRunningLegsAndArms(
                             dt,
+                            controller.IsEnhanced1,
                             controller.IsFastRunning,
                             out targetBodyPitch,
                             out bobOffset,
@@ -418,6 +432,7 @@ namespace ActionDemo
 
         private void ApplyRunningLegsAndArms(
             float dt,
+            bool enhanced,
             bool fast,
             out float bodyPitch,
             out float bobOffset,
@@ -427,17 +442,17 @@ namespace ActionDemo
             out Quaternion rightArmRot,
             out float scarfPitch)
         {
-            float freq = fast ? 13.5f : 10.5f;
-            float swing = fast ? 42f : 32f;
+            float freq = enhanced ? 20f : fast ? 13.5f : 10.5f;
+            float swing = enhanced ? 58f : fast ? 42f : 32f;
             _runCycle += dt * freq;
 
-            bodyPitch = fast ? 13f : 7f;
-            bobOffset = Mathf.Abs(Mathf.Sin(_runCycle)) * 0.04f;
+            bodyPitch = enhanced ? 22f : fast ? 13f : 7f;
+            bobOffset = Mathf.Abs(Mathf.Sin(_runCycle)) * (enhanced ? 0.07f : 0.04f);
             leftLegAngle = Mathf.Sin(_runCycle) * swing;
             rightLegAngle = -leftLegAngle;
             leftArmRot = Quaternion.Euler(-leftLegAngle * 0.85f, 0f, 6f);
             rightArmRot = Quaternion.Euler(-rightLegAngle * 0.85f, 0f, -6f);
-            scarfPitch = fast ? 48f : 32f;
+            scarfPitch = enhanced ? 72f : fast ? 48f : 32f;
         }
 
         private static void ComputeNormalAttackPose(
@@ -633,6 +648,17 @@ namespace ActionDemo
 
             Destroy(wave);
             Destroy(mat);
+        }
+
+        private void UpdateCapeBadgeVisibility()
+        {
+            if (capeBadge1 != null && controller != null)
+            {
+                if (capeBadge1.activeSelf != controller.IsEnhanced1)
+                {
+                    capeBadge1.SetActive(controller.IsEnhanced1);
+                }
+            }
         }
 
         private void HandleDoubleJump(Vector3 worldPos)

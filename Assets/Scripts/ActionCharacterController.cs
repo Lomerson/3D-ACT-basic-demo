@@ -8,6 +8,7 @@ namespace ActionDemo
         Idle,
         Jog,
         FastRun,
+        EnhancedRun,
         Jump,
         DoubleJump,
         Fall,
@@ -30,8 +31,9 @@ namespace ActionDemo
     }
 
     /// <summary>
-    /// Genshin / NTE / ZZZ / BotW inspired third-person base attack template character controller:
-    /// - Locomotion: Stationary + WASD = Jog (1.0x); WASD + RMB = Dash -> Fast Run (1.2x) until stationary.
+    /// Genshin / NTE / ZZZ / BotW inspired third-person action character controller (v5):
+    /// - Locomotion: Stationary + WASD = Jog (1.0x); WASD + tap RMB = Dash -> Fast Run (1.2x);
+    ///   WASD + hold RMB = Dash -> Enhanced Mode 1 (cape '1' badge, 2.5x speed, 4.0x jump height).
     /// - Jump, Double Jump, and Plunge Attack (> 1.0m airborne LMB).
     /// - 5-Stage Grounded Normal Attack (overhead digit 1..5, 0.25m/0.40m step, 3~5m face / 0.1~3m snap to 0.1m, 70% blue box).
     /// - Perfect Dodge ("极限闪避"): RMB / ASDW+RMB during enemy's [0.2s ~ 0.7s) red-flash window when inside or dashing
@@ -51,12 +53,14 @@ namespace ActionDemo
         [Header("Movement Speeds")]
         public float jogSpeed = 6.5f;
         public float fastRunMultiplier = 1.2f;
+        public float enhanced1SpeedMultiplier = 2.5f;
         public float acceleration = 48f;
         public float airControlFactor = 0.68f;
         public float rotationSpeed = 960f;
 
         [Header("Jump & Double Jump")]
         public float baseJumpHeight = 1.85f;
+        public float enhanced1JumpMultiplier = 4.0f;
         public float gravity = -26f;
         public float groundedStickVelocity = -3.5f;
         public float coyoteTime = 0.10f;
@@ -71,12 +75,13 @@ namespace ActionDemo
         public float plungeToughnessBreak = 75f;
         public float plungeEnergyGain = 16f;
 
-        [Header("Dash & Perfect Dodge")]
+        [Header("Dash, Perfect Dodge & Enhanced Mode 1")]
         public float forwardDashDistance = 5.8f;
         public float backwardDashDistance = 4.4f;
         public float dashDuration = 0.26f;
         public float dashCooldown = 0.26f;
         public float perfectDodgeDuration = 1.00f;
+        public float enhanced1HoldThreshold = 0.22f;
 
         [Header("Perfect Counter (Left Click during Perfect Dodge)")]
         public float perfectCounterRushSpeed = 36f;
@@ -161,8 +166,12 @@ namespace ActionDemo
         private bool _isInDoubleJumpArc;
         private float _heightAboveGround;
 
-        // Locomotion state
+        // Locomotion & Enhanced Mode 1 state
         private bool _isFastRunning;
+        private bool _isEnhanced1;
+        private bool _trackingEnhanced1Hold;
+        private bool _earnedEnhanced1FromHold;
+        private float _rmbHoldTimer;
 
         // Dash & Perfect Dodge state
         private bool _isDashing;
@@ -184,6 +193,7 @@ namespace ActionDemo
         private enum PlungePhase { None, Windup, Diving, Recovery }
         private PlungePhase _plungePhase = PlungePhase.None;
         private float _plungePhaseTimer;
+        private bool _exitEnhancedAfterPlunge;
 
         // 5-stage normal attack state
         private bool _isNormalAttacking;
@@ -223,6 +233,7 @@ namespace ActionDemo
         public event Action OnPlayerHit;
         public event Action OnBlockedExhaustedRightClick;
         public event Action OnStaminaRefilledFromExhaustion;
+        public event Action<bool> OnEnhanced1Changed;
 
         public CharacterActionState CurrentState { get; private set; } = CharacterActionState.Idle;
         public float BodyRadius => _cc != null ? _cc.radius : 0.32f;
@@ -239,6 +250,7 @@ namespace ActionDemo
         public bool IsInHitstun => _hitstunTimer > 0f;
         public float HitstunRemaining => Mathf.Max(0f, _hitstunTimer);
         public bool IsFastRunning => _isFastRunning;
+        public bool IsEnhanced1 => _isEnhanced1;
         public bool IsPlunging => _plungePhase != PlungePhase.None;
         public bool HasDoubleJumped => _hasDoubleJumped;
         public float HeightAboveGround => _heightAboveGround;
@@ -276,9 +288,17 @@ namespace ActionDemo
         public NormalAttackSubPhase AttackSubPhase { get; private set; } = NormalAttackSubPhase.None;
         public float AttackSubPhaseProgress { get; private set; }
 
-        public float CurrentTargetRunSpeed => _isFastRunning ? jogSpeed * fastRunMultiplier : jogSpeed;
+        public float CurrentTargetRunSpeed
+        {
+            get
+            {
+                if (_isEnhanced1) return jogSpeed * enhanced1SpeedMultiplier;
+                if (_isFastRunning) return jogSpeed * fastRunMultiplier;
+                return jogSpeed;
+            }
+        }
 
-        public float CurrentJumpHeight => baseJumpHeight;
+        public float CurrentJumpHeight => _isEnhanced1 ? baseJumpHeight * enhanced1JumpMultiplier : baseJumpHeight;
 
         private void Awake()
         {
@@ -318,7 +338,11 @@ namespace ActionDemo
 
             if (transform.Find("VisualRoot") == null)
             {
-                CharacterVisualBuilder.BuildVisualHierarchy(this, null, null, null, null, null);
+                CharacterVisualBuilder.BuildVisualHierarchy(this, null, null, null, null, null, null);
+            }
+            else
+            {
+                CharacterVisualBuilder.EnsureCapeBadgeExists(this, null);
             }
 
             CharacterVisualBuilder.EnsureRuntimeArenaFloorStyle(120f);
@@ -385,7 +409,7 @@ namespace ActionDemo
             }
 
             // Right Mouse Button runs BEFORE Left Mouse Button / Normal Attack update
-            HandleRightClickInput(desiredMoveDir);
+            HandleRightClickInput(dt, desiredMoveDir, hasMoveInput);
 
             // Left Mouse Button (when cursor is locked in gameplay):
             // - During Perfect Dodge -> Immediately cancel Perfect Dodge and launch Perfect Counter!
@@ -579,6 +603,8 @@ namespace ActionDemo
             _isDashing = false;
             _isPerfectDodging = false;
             _lastDashEndTime = Time.time;
+            _trackingEnhanced1Hold = false;
+            _earnedEnhanced1FromHold = false;
             CancelNormalAttackAndResetCombo();
 
             FaceEnemyImmediately();
@@ -905,12 +931,21 @@ namespace ActionDemo
             {
                 if (!IsPlunging && _heightAboveGround > plungeHeightThreshold)
                 {
-                    StartPlungeAttack();
+                    StartPlungeAttack(exitEnhancedOnComplete: _isEnhanced1);
+                }
+                else if (_isEnhanced1 && !IsPlunging)
+                {
+                    ExitEnhanced1();
                 }
                 return;
             }
 
-            // Grounded Left Click: perform grounded normal attack
+            // Grounded Left Click: exit Enhanced Mode 1 if active, and perform grounded normal attack
+            if (_isEnhanced1)
+            {
+                ExitEnhanced1();
+            }
+
             if (!_isDashing)
             {
                 HandleGroundedNormalAttackInput(desiredMoveDir);
@@ -1221,7 +1256,10 @@ namespace ActionDemo
             }
 
             _plungePhase = PlungePhase.None;
+            _exitEnhancedAfterPlunge = false;
             _isFastRunning = false;
+            _trackingEnhanced1Hold = false;
+            _earnedEnhanced1FromHold = false;
             _planarVelocity = Vector3.zero;
 
             Vector3 kbDir = transform.position - enemyWorldPos;
@@ -1274,15 +1312,18 @@ namespace ActionDemo
             }
         }
 
-        private void StartPlungeAttack()
+        private void StartPlungeAttack(bool exitEnhancedOnComplete)
         {
             CancelNormalAttackAndResetCombo();
             if (_isDashing)
             {
                 EndDashState();
             }
+            _trackingEnhanced1Hold = false;
+            _earnedEnhanced1FromHold = false;
             _planarVelocity = Vector3.zero;
             _verticalVelocity = 0f;
+            _exitEnhancedAfterPlunge = exitEnhancedOnComplete;
             _plungePhase = PlungePhase.Windup;
             _plungePhaseTimer = 0f;
         }
@@ -1336,6 +1377,12 @@ namespace ActionDemo
                     {
                         _plungePhase = PlungePhase.None;
                         _plungePhaseTimer = 0f;
+
+                        if (_exitEnhancedAfterPlunge)
+                        {
+                            _exitEnhancedAfterPlunge = false;
+                            ExitEnhanced1();
+                        }
                     }
                     break;
             }
@@ -1367,9 +1414,15 @@ namespace ActionDemo
             _isInDoubleJumpArc = false;
             _lastGroundedTime = -10f;
             _lastJumpPressedTime = -10f;
+            _trackingEnhanced1Hold = false;
 
             if (_isDashing)
             {
+                if (_earnedEnhanced1FromHold && !_isStaminaExhausted)
+                {
+                    EnterEnhanced1();
+                }
+                _earnedEnhanced1FromHold = false;
                 EndDashState();
                 _planarVelocity = _dashDirection * CurrentTargetRunSpeed;
             }
@@ -1385,6 +1438,8 @@ namespace ActionDemo
             _hasDoubleJumped = true;
             _isInDoubleJumpArc = true;
             _lastJumpPressedTime = -10f;
+            _trackingEnhanced1Hold = false;
+            _earnedEnhanced1FromHold = false;
 
             if (_isDashing)
             {
@@ -1394,15 +1449,19 @@ namespace ActionDemo
             OnDoubleJump?.Invoke(transform.position);
         }
 
-        private void HandleRightClickInput(Vector3 desiredMoveDir)
+        private void HandleRightClickInput(float dt, Vector3 desiredMoveDir, bool hasMoveInput)
         {
             if (!_isGrounded)
             {
+                _trackingEnhanced1Hold = false;
+                _earnedEnhanced1FromHold = false;
                 return;
             }
 
             if (_isStaminaExhausted)
             {
+                _trackingEnhanced1Hold = false;
+                _earnedEnhanced1FromHold = false;
                 if (Input.GetMouseButtonDown(1))
                 {
                     OnBlockedExhaustedRightClick?.Invoke();
@@ -1417,7 +1476,39 @@ namespace ActionDemo
                     CancelNormalAttackAndResetCombo();
                 }
 
-                TryStartDash(desiredMoveDir);
+                bool started = TryStartDash(desiredMoveDir);
+                if (started && hasMoveInput)
+                {
+                    _trackingEnhanced1Hold = true;
+                    _earnedEnhanced1FromHold = false;
+                    _rmbHoldTimer = 0f;
+                }
+                else
+                {
+                    _trackingEnhanced1Hold = false;
+                    _earnedEnhanced1FromHold = false;
+                }
+            }
+
+            if (_trackingEnhanced1Hold)
+            {
+                if (Input.GetMouseButton(1))
+                {
+                    _rmbHoldTimer += dt;
+                    if (_rmbHoldTimer >= enhanced1HoldThreshold)
+                    {
+                        _earnedEnhanced1FromHold = true;
+                        if (!_isDashing)
+                        {
+                            _trackingEnhanced1Hold = false;
+                            EnterEnhanced1();
+                        }
+                    }
+                }
+                else
+                {
+                    _trackingEnhanced1Hold = false;
+                }
             }
         }
 
@@ -1492,7 +1583,9 @@ namespace ActionDemo
 
             if (!_isPerfectDodging)
             {
-                float postDashRunSpeed = jogSpeed * fastRunMultiplier;
+                float postDashRunSpeed = (_isEnhanced1 || _earnedEnhanced1FromHold)
+                    ? jogSpeed * enhanced1SpeedMultiplier
+                    : jogSpeed * fastRunMultiplier;
 
                 if (!_isBackwardDash && hasMoveInput && t > 0.65f)
                 {
@@ -1505,6 +1598,17 @@ namespace ActionDemo
             if (_dashTimer >= duration)
             {
                 EndDashState();
+
+                if (!_isBackwardDash && _earnedEnhanced1FromHold && !_isStaminaExhausted)
+                {
+                    _trackingEnhanced1Hold = false;
+                    _earnedEnhanced1FromHold = false;
+                    EnterEnhanced1();
+                }
+                else if (!Input.GetMouseButton(1))
+                {
+                    _trackingEnhanced1Hold = false;
+                }
 
                 if (!_isBackwardDash && hasMoveInput)
                 {
@@ -1565,14 +1669,51 @@ namespace ActionDemo
             return deltaY;
         }
 
+        public void EnterEnhanced1()
+        {
+            if (_isStaminaExhausted || _currentStamina <= 0f) return;
+            if (_isEnhanced1) return;
+
+            _isEnhanced1 = true;
+            OnEnhanced1Changed?.Invoke(true);
+        }
+
+        public void ExitEnhanced1()
+        {
+            _exitEnhancedAfterPlunge = false;
+            if (!_isEnhanced1) return;
+
+            _isEnhanced1 = false;
+            _trackingEnhanced1Hold = false;
+            _earnedEnhanced1FromHold = false;
+            OnEnhanced1Changed?.Invoke(false);
+        }
+
         private void UpdateStamina(float dt, bool hasMoveInput)
         {
+            bool isEnhancedGroundedMoving = _isEnhanced1 && _isGrounded && hasMoveInput
+                                            && !_isDashing && !IsPlunging && !IsInHitstun
+                                            && !_isNormalAttacking && !IsExecutingPerfectCounter;
+
+            if (isEnhancedGroundedMoving)
+            {
+                _currentStamina -= staminaDrainPerSecond * dt;
+                if (_currentStamina <= 0f)
+                {
+                    _currentStamina = 0f;
+                    _isStaminaExhausted = true;
+                    _isFastRunning = false;
+                    ExitEnhanced1();
+                }
+                return;
+            }
+
             if (_currentStamina >= maxStamina || IsStaminaRegenBlockedByDash)
             {
                 return;
             }
 
-            bool isGroundedFastRunning = _isGrounded && hasMoveInput && _isFastRunning
+            bool isGroundedFastRunning = _isGrounded && hasMoveInput && _isFastRunning && !_isEnhanced1
                                          && !IsPlunging && !IsInHitstun && !_isNormalAttacking && !IsExecutingPerfectCounter;
             float regenRate = isGroundedFastRunning ? fastRunStaminaRegenPerSecond : staminaRegenPerSecond;
 
@@ -1630,7 +1771,12 @@ namespace ActionDemo
             }
             else if (hasMoveInput || _planarVelocity.sqrMagnitude > 0.15f)
             {
-                CurrentState = _isFastRunning ? CharacterActionState.FastRun : CharacterActionState.Jog;
+                if (_isEnhanced1)
+                    CurrentState = CharacterActionState.EnhancedRun;
+                else if (_isFastRunning)
+                    CurrentState = CharacterActionState.FastRun;
+                else
+                    CurrentState = CharacterActionState.Jog;
             }
             else
             {

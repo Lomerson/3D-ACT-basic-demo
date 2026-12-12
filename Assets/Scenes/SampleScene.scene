@@ -492,6 +492,7 @@ MonoBehaviour:
   leftLegPivot: {fileID: 456111920}
   rightLegPivot: {fileID: 758543922}
   scarfPivot: {fileID: 1968295103}
+  capeBadge1: {fileID: 850165709}
   dashTrails:
   - {fileID: 269270578}
   - {fileID: 673464174}
@@ -1831,10 +1832,12 @@ MonoBehaviour:
   targetEnemy: {fileID: 943789186}
   jogSpeed: 6.5
   fastRunMultiplier: 1.2
+  enhanced1SpeedMultiplier: 2.5
   acceleration: 48
   airControlFactor: 0.68
   rotationSpeed: 960
   baseJumpHeight: 1.85
+  enhanced1JumpMultiplier: 4
   gravity: -26
   groundedStickVelocity: -3.5
   coyoteTime: 0.1
@@ -1848,6 +1851,7 @@ MonoBehaviour:
   dashDuration: 0.26
   dashCooldown: 0.26
   perfectDodgeDuration: 1
+  enhanced1HoldThreshold: 0.22
   maxComboStages: 5
   normalSwingWindup: 0.06
   normalSwingActive: 0.14

@@ -3,7 +3,7 @@ using UnityEngine;
 namespace ActionDemo
 {
     /// <summary>
-    /// Clean top-left HUD overlay showing base attack template controls and live telemetry
+    /// Clean top-left HUD overlay showing v5 combat controls and live telemetry
     /// (Perfect Dodge 0.2~0.7s window, Perfect Counter, Skill E 5s CD, Ultimate Q 100 energy / 10s CD,
     /// Boss HP/Toughness/Paralysis, and Enemy Distance).
     /// </summary>
@@ -94,10 +94,11 @@ namespace ActionDemo
                 string modeTag = player.IsExecutingPerfectCounter ? "【极限反击 · 无敌!】"
                                : player.IsPerfectDodging ? "【极限闪避 · 可点左键反击!】"
                                : player.IsInHitstun ? $"【受击硬直 {player.HitstunRemaining:F2}s】"
+                               : player.IsEnhanced1 ? "【强化1】(2.5x速/4x跳)"
                                : player.IsFastRunning ? "【快跑 1.2x】"
                                : "【慢跑 1.0x】";
                 GUILayout.Label($"状态: {modeTag}   动作: {FormatState(player)}",
-                    (player.IsExecutingPerfectCounter || player.IsPerfectDodging) ? _accentStyle : _stateStyle);
+                    (player.IsExecutingPerfectCounter || player.IsPerfectDodging || player.IsEnhanced1) ? _accentStyle : _stateStyle);
 
                 float enemyGap = player.GetSurfaceGapToEnemy();
                 string gapText = float.IsInfinity(enemyGap) ? "无敌人" : $"{enemyGap:F2}m";
@@ -128,6 +129,7 @@ namespace ActionDemo
                 case CharacterActionState.Idle: return "待机";
                 case CharacterActionState.Jog: return "慢跑 (1.0x)";
                 case CharacterActionState.FastRun: return "快跑 (1.2x)";
+                case CharacterActionState.EnhancedRun: return "强化1疾驰 (2.5x)";
                 case CharacterActionState.Jump: return "一段跳";
                 case CharacterActionState.DoubleJump: return "二段跳";
                 case CharacterActionState.Fall: return "腾空下落";
@@ -136,7 +138,7 @@ namespace ActionDemo
                 case CharacterActionState.PerfectDodge: return "极限闪避 (无敌)";
                 case CharacterActionState.PerfectCounter: return "极限反击 (无敌)";
                 case CharacterActionState.SkillECast: return "E技能·瞬斩";
-                case CharacterActionState.PlungeAttack: return "砸地攻击!";
+                case CharacterActionState.PlungeAttack: return p.IsEnhanced1 ? "强化1砸地攻击!" : "砸地攻击!";
                 case CharacterActionState.NormalAttack: return $"普攻第 {p.CurrentComboStage} 段";
                 case CharacterActionState.Hitstun: return "受击击退后摇";
                 default: return p.CurrentState.ToString();

@@ -21,7 +21,7 @@ namespace ActionDemo.Editor
         private const string ScenePath = "Assets/Scenes/SampleScene.scene";
         private const string MaterialsDir = "Assets/Materials";
         private const string TexturesDir = "Assets/Textures";
-        private const string FloorMaterialPath = MaterialsDir + "/ArenaFloor.mat";
+        private const string BadgeMaterialPath = MaterialsDir + "/CharBadgeGold.mat";
 
         private const float ArenaSize = 120f;
         private const float ArenaThickness = 2f;
@@ -40,10 +40,10 @@ namespace ActionDemo.Editor
                 return;
             }
 
-            if (!File.Exists(FloorMaterialPath))
+            if (!File.Exists(BadgeMaterialPath))
             {
                 BuildSceneInternal();
-                Debug.Log("[DemoSceneBuilder] Auto-built SampleScene (Base Attack Template).");
+                Debug.Log("[DemoSceneBuilder] Auto-built SampleScene (v4 Combat Demo).");
                 return;
             }
 
@@ -60,13 +60,6 @@ namespace ActionDemo.Editor
 
             if (activePlayer != null)
             {
-                Transform oldBadge = activePlayer.transform.Find("VisualRoot/ScarfPivot/CrimsonScarf/CapeBadge1");
-                if (oldBadge != null)
-                {
-                    UnityEngine.Object.DestroyImmediate(oldBadge.gameObject);
-                    dirty = true;
-                }
-
                 if (enemy == null)
                 {
                     enemy = EnemyDummyController.EnsureExistsInScene(activePlayer);
@@ -209,13 +202,14 @@ namespace ActionDemo.Editor
             Material crimsonMat = CreateSolidMaterial("CharCrimson.mat", new Color(0.85f, 0.14f, 0.22f), 0.25f, 0.55f, false);
             Material skinLightMat = CreateSolidMaterial("CharLight.mat", new Color(0.94f, 0.90f, 0.88f), 0.05f, 0.35f, false);
             Material visorMat = CreateSolidMaterial("CharVisor.mat", new Color(0.20f, 0.82f, 0.98f), 0.4f, 0.8f, true);
+            Material badgeGoldMat = CreateSolidMaterial("CharBadgeGold.mat", new Color(1.0f, 0.92f, 0.36f), 0.15f, 0.85f, true);
             Material trailMat = CreateTrailMaterial();
 
             // 1. Arena (120m x 120m flat square floor + 4 invisible perimeter air walls)
             BuildArena(floorMat, borderLineMat);
 
             // 2. Stylized Player Character at (0, 0, -4.2) facing the center enemy
-            ActionCharacterController player = BuildPlayer(bodyDarkMat, crimsonMat, skinLightMat, visorMat, trailMat);
+            ActionCharacterController player = BuildPlayer(bodyDarkMat, crimsonMat, skinLightMat, visorMat, trailMat, badgeGoldMat);
             player.transform.position = new Vector3(0f, 0f, -4.2f);
             player.transform.rotation = Quaternion.identity;
 
@@ -321,7 +315,8 @@ namespace ActionDemo.Editor
             Material crimsonMat,
             Material lightMat,
             Material visorMat,
-            Material trailMat)
+            Material trailMat,
+            Material badgeGoldMat)
         {
             GameObject playerGo = new GameObject("Player");
             playerGo.tag = "Player";
@@ -337,7 +332,7 @@ namespace ActionDemo.Editor
             cc.minMoveDistance = 0f;
 
             ActionCharacterController controller = playerGo.AddComponent<ActionCharacterController>();
-            CharacterVisualBuilder.BuildVisualHierarchy(controller, darkMat, crimsonMat, lightMat, visorMat, trailMat);
+            CharacterVisualBuilder.BuildVisualHierarchy(controller, darkMat, crimsonMat, lightMat, visorMat, trailMat, badgeGoldMat);
 
             return controller;
         }

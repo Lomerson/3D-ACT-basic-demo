@@ -4,7 +4,7 @@ namespace ActionDemo
 {
     /// <summary>
     /// Shared builder for the stylized crimson ("真红") character visual hierarchy,
-    /// including the back cape ("披风") and dash trails.
+    /// including the back cape ("披风") and its glowing numeral '1' badge for Enhanced Mode 1.
     /// </summary>
     public static class CharacterVisualBuilder
     {
@@ -14,7 +14,8 @@ namespace ActionDemo
             Material crimsonMat,
             Material lightMat,
             Material visorMat,
-            Material trailMat)
+            Material trailMat,
+            Material badgeGoldMat = null)
         {
             Transform existing = controller.transform.Find("VisualRoot");
             if (existing != null)
@@ -22,6 +23,7 @@ namespace ActionDemo
                 CharacterVisualAnimator existingAnim = existing.GetComponent<CharacterVisualAnimator>();
                 if (existingAnim != null)
                 {
+                    EnsureCapeBadgeExists(controller, badgeGoldMat);
                     return existingAnim;
                 }
             }
@@ -30,6 +32,7 @@ namespace ActionDemo
             if (crimsonMat == null) crimsonMat = CreateRuntimeMaterial(new Color(0.85f, 0.14f, 0.22f), 0.25f, 0.55f, false);
             if (lightMat == null) lightMat = CreateRuntimeMaterial(new Color(0.94f, 0.90f, 0.88f), 0.05f, 0.35f, false);
             if (visorMat == null) visorMat = CreateRuntimeMaterial(new Color(0.20f, 0.82f, 0.98f), 0.4f, 0.8f, true);
+            if (badgeGoldMat == null) badgeGoldMat = CreateRuntimeMaterial(new Color(1.0f, 0.92f, 0.36f), 0.15f, 0.85f, true);
             if (trailMat == null)
             {
                 Shader trailShader = Shader.Find("Sprites/Default");
@@ -60,8 +63,12 @@ namespace ActionDemo
             scarfPivot.transform.SetParent(visualRoot.transform, false);
             scarfPivot.transform.localPosition = new Vector3(0f, 1.36f, -0.11f);
 
-            CreatePart(PrimitiveType.Cube, "CrimsonScarf", scarfPivot.transform,
+            GameObject cape = CreatePart(PrimitiveType.Cube, "CrimsonScarf", scarfPivot.transform,
                 new Vector3(0f, -0.36f, -0.08f), new Vector3(0.44f, 0.74f, 0.036f), crimsonMat);
+
+            // Glowing numeral "1" emblem mounted on the back of the cape (hidden until Enhanced Mode 1)
+            GameObject capeBadge1 = BuildCapeNumber1Badge(cape.transform, darkMat, badgeGoldMat);
+            capeBadge1.SetActive(false);
 
             // Arms
             GameObject leftArmPivot = new GameObject("LeftArmPivot");
@@ -104,9 +111,88 @@ namespace ActionDemo
             anim.leftLegPivot = leftLegPivot.transform;
             anim.rightLegPivot = rightLegPivot.transform;
             anim.scarfPivot = scarfPivot.transform;
+            anim.capeBadge1 = capeBadge1;
             anim.dashTrails = new[] { trailCenter, trailLeft, trailRight };
 
             return anim;
+        }
+
+        /// <summary>
+        /// Ensures an existing VisualRoot hierarchy in the scene has the wider cape and the "1" emblem wired up.
+        /// </summary>
+        public static void EnsureCapeBadgeExists(ActionCharacterController controller, Material badgeGoldMat)
+        {
+            if (controller == null) return;
+            Transform visualRoot = controller.transform.Find("VisualRoot");
+            if (visualRoot == null) return;
+
+            CharacterVisualAnimator anim = visualRoot.GetComponent<CharacterVisualAnimator>();
+            Transform cape = visualRoot.Find("ScarfPivot/CrimsonScarf");
+            if (cape == null) return;
+
+            // Ensure cape is wide enough for a clear readable emblem
+            if (cape.localScale.x < 0.40f)
+            {
+                cape.localScale = new Vector3(0.44f, 0.74f, 0.036f);
+            }
+
+            Transform badge = cape.Find("CapeBadge1");
+            if (badge == null)
+            {
+                Material darkMat = CreateRuntimeMaterial(new Color(0.12f, 0.13f, 0.17f), 0.2f, 0.45f, false);
+                if (badgeGoldMat == null)
+                {
+                    badgeGoldMat = CreateRuntimeMaterial(new Color(1.0f, 0.92f, 0.36f), 0.15f, 0.85f, true);
+                }
+                GameObject created = BuildCapeNumber1Badge(cape, darkMat, badgeGoldMat);
+                created.SetActive(controller.IsEnhanced1);
+                badge = created.transform;
+            }
+
+            if (anim != null && anim.capeBadge1 == null)
+            {
+                anim.capeBadge1 = badge.gameObject;
+            }
+        }
+
+        /// <summary>
+        /// Builds a crisp, high-contrast glowing numeral "1" emblem on the back surface of the cape.
+        /// Uses unscaled world-proportioned root so parent cape non-uniform scale never distorts the digit.
+        /// </summary>
+        private static GameObject BuildCapeNumber1Badge(Transform capeTransform, Material darkPlateMat, Material goldDigitMat)
+        {
+            GameObject badgeRoot = new GameObject("CapeBadge1");
+            badgeRoot.transform.SetParent(capeTransform, false);
+            // Position slightly behind the back face of CrimsonScarf (-Z faces the third-person camera behind character)
+            badgeRoot.transform.localPosition = new Vector3(0f, 0.04f, -0.56f);
+
+            // Counteract non-uniform scale of CrimsonScarf (0.44, 0.74, 0.036) so digit proportions & diagonal angles are exact 1:1
+            Vector3 cs = capeTransform.localScale;
+            badgeRoot.transform.localScale = new Vector3(
+                1f / Mathf.Max(0.01f, cs.x),
+                1f / Mathf.Max(0.01f, cs.y),
+                1f / Mathf.Max(0.01f, cs.z));
+
+            // Subtle dark emblem crest plate for sharp contrast against the crimson cape
+            CreatePart(PrimitiveType.Cube, "BadgePlate", badgeRoot.transform,
+                new Vector3(0f, 0f, 0f), new Vector3(0.24f, 0.38f, 0.008f), darkPlateMat);
+
+            // Numeral "1":
+            // Viewed from behind (-Z looking toward +Z): -X is viewer's left, +X is viewer's right, +Y is up.
+            // 1) Main vertical stem
+            CreatePart(PrimitiveType.Cube, "Digit1_Stem", badgeRoot.transform,
+                new Vector3(0.012f, 0.005f, -0.008f), new Vector3(0.052f, 0.26f, 0.012f), goldDigitMat);
+
+            // 2) Top-left diagonal beak pointing from (-X, +Y) up-right to the stem top
+            GameObject topBeak = CreatePart(PrimitiveType.Cube, "Digit1_TopSerif", badgeRoot.transform,
+                new Vector3(-0.026f, 0.092f, -0.008f), new Vector3(0.044f, 0.105f, 0.012f), goldDigitMat);
+            topBeak.transform.localRotation = Quaternion.Euler(0f, 0f, -42f);
+
+            // 3) Bottom horizontal base serif
+            CreatePart(PrimitiveType.Cube, "Digit1_Base", badgeRoot.transform,
+                new Vector3(0.008f, -0.115f, -0.008f), new Vector3(0.155f, 0.044f, 0.012f), goldDigitMat);
+
+            return badgeRoot;
         }
 
         public static Texture2D GenerateCheckerGridTexture()
