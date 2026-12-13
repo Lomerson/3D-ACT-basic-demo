@@ -64,6 +64,8 @@ namespace ActionDemo
                 controller.OnChargeStrikeUppercut += HandleChargeStrikeUppercut;
                 controller.OnFlyingKickStrike += HandleFlyingKickStrike;
                 controller.OnDragonIntroBurst += HandleDragonIntroBurst;
+                controller.OnQ21ExecutionSlash += HandleQ21ExecutionSlash;
+                controller.OnQ22DragonBreathFire += HandleQ22DragonBreathFire;
                 controller.OnSkillECast += HandleSkillECast;
                 controller.OnSkillE2PhaseTriggered += HandleSkillE2Phase;
             }
@@ -82,6 +84,8 @@ namespace ActionDemo
                 controller.OnChargeStrikeUppercut -= HandleChargeStrikeUppercut;
                 controller.OnFlyingKickStrike -= HandleFlyingKickStrike;
                 controller.OnDragonIntroBurst -= HandleDragonIntroBurst;
+                controller.OnQ21ExecutionSlash -= HandleQ21ExecutionSlash;
+                controller.OnQ22DragonBreathFire -= HandleQ22DragonBreathFire;
                 controller.OnSkillECast -= HandleSkillECast;
                 controller.OnSkillE2PhaseTriggered -= HandleSkillE2Phase;
             }
@@ -199,7 +203,10 @@ namespace ActionDemo
                                   || state == CharacterActionState.ChargeStrikeLaunch
                                   || state == CharacterActionState.SprintFlyingKick
                                   || state == CharacterActionState.DragonFormIntro3s
+                                  || state == CharacterActionState.Q21ExecutionDash
+                                  || state == CharacterActionState.Q22DragonBreath
                                   || state == CharacterActionState.SkillECast
+                                  || state == CharacterActionState.SkillE2DragonCombo
                                   || state == CharacterActionState.PlungeAttack
                                   || state == CharacterActionState.EnhancedRun
                                   || (controller.IsInDragonForm && controller.PlanarVelocity.sqrMagnitude > 0.5f);
@@ -443,6 +450,29 @@ namespace ActionDemo
                         rightLegAngle = 52f;
                         scarfPitch = 86f;
                     }
+                    break;
+
+                case CharacterActionState.Q21ExecutionDash:
+                    targetBodyPitch = 42f;
+                    targetBodyYaw = -22f;
+                    bobOffset = 0.08f;
+                    targetLeftArmRot = Quaternion.Euler(68f, 0f, 18f);
+                    targetRightArmRot = Quaternion.Euler(-38f, -52f, -18f);
+                    leftLegAngle = -48f;
+                    rightLegAngle = 52f;
+                    scarfPitch = 88f;
+                    isAttackSwingEmitting = true;
+                    break;
+
+                case CharacterActionState.Q22DragonBreath:
+                    // Hovering mid-air leaning forward to breathe giant dragon flame downward!
+                    targetBodyPitch = 28f;
+                    bobOffset = 0.10f;
+                    targetLeftArmRot = Quaternion.Euler(24f, 0f, 58f);
+                    targetRightArmRot = Quaternion.Euler(24f, 0f, -58f);
+                    leftLegAngle = 24f;
+                    rightLegAngle = -14f;
+                    scarfPitch = 84f;
                     break;
 
                 case CharacterActionState.DragonFormIntro3s:
@@ -792,7 +822,7 @@ namespace ActionDemo
         {
             if (controller == null) return;
 
-            bool showDragon2 = controller.IsInDragonForm || controller.IsInDragonIntro3s;
+            bool showDragon2 = controller.IsInDragonForm || controller.IsInDragonIntro3s || controller.IsInQ22BreathCutscene;
             bool showShallow1 = !showDragon2 && controller.IsEnhanced1;
 
             if (capeBadge1 != null && capeBadge1.activeSelf != showShallow1)
@@ -826,6 +856,105 @@ namespace ActionDemo
                 4.8f,
                 0.35f,
                 new Color(1.00f, 0.22f, 0.62f, 0.88f)));
+        }
+
+        private void HandleQ21ExecutionSlash(Vector3 startPos, Vector3 dashDir)
+        {
+            StartCoroutine(SpawnQ21PierceBeamRoutine(startPos + Vector3.up * 1.05f, dashDir));
+        }
+
+        private IEnumerator SpawnQ21PierceBeamRoutine(Vector3 startPos, Vector3 dir)
+        {
+            GameObject streak = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            streak.name = "VFX_Q21ExecutionStreak";
+            Destroy(streak.GetComponent<Collider>());
+
+            Material mat = CreateUnlitVfxMaterial(new Color(1.00f, 0.22f, 0.64f, 0.95f));
+            streak.GetComponent<MeshRenderer>().sharedMaterial = mat;
+
+            const float duration = 0.24f;
+            float elapsed = 0f;
+            while (elapsed < duration)
+            {
+                elapsed += Time.deltaTime;
+                float t = Mathf.Clamp01(elapsed / duration);
+                streak.transform.position = startPos + dir * 2.8f;
+                streak.transform.rotation = Quaternion.LookRotation(dir, Vector3.up);
+                streak.transform.localScale = new Vector3(0.28f * (1f - t * 0.5f), 0.16f * (1f - t * 0.6f), 6.2f);
+
+                Color c = mat.color;
+                c.a = 0.95f * (1f - t);
+                mat.color = c;
+                yield return null;
+            }
+
+            Destroy(streak);
+            Destroy(mat);
+        }
+
+        private void HandleQ22DragonBreathFire(Vector3 mouthOrigin, Vector3 forward)
+        {
+            StartCoroutine(SpawnQ22DownwardBreathRoutine(mouthOrigin, forward));
+        }
+
+        private IEnumerator SpawnQ22DownwardBreathRoutine(Vector3 mouthOrigin, Vector3 forward)
+        {
+            // Giant angled crimson-pink plasma beam shooting from airborne mouth downward onto ground target zone
+            Vector3 groundImpact = new Vector3(mouthOrigin.x, 0.08f, mouthOrigin.z) + forward * 4.4f;
+            Vector3 beamVec = groundImpact - mouthOrigin;
+            float beamLen = beamVec.magnitude;
+            Vector3 beamCenter = (mouthOrigin + groundImpact) * 0.5f;
+
+            GameObject outerBeam = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            GameObject coreBeam = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            GameObject groundPool = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            outerBeam.name = "VFX_Q22DragonBreathOuter";
+            coreBeam.name = "VFX_Q22DragonBreathCore";
+            groundPool.name = "VFX_Q22DragonBreathPool";
+            Destroy(outerBeam.GetComponent<Collider>());
+            Destroy(coreBeam.GetComponent<Collider>());
+            Destroy(groundPool.GetComponent<Collider>());
+
+            Material outerMat = CreateUnlitVfxMaterial(new Color(1.00f, 0.18f, 0.56f, 0.80f));
+            Material coreMat = CreateUnlitVfxMaterial(new Color(1.00f, 0.88f, 0.42f, 0.96f));
+            Material poolMat = CreateUnlitVfxMaterial(new Color(1.00f, 0.24f, 0.32f, 0.82f));
+            outerBeam.GetComponent<MeshRenderer>().sharedMaterial = outerMat;
+            coreBeam.GetComponent<MeshRenderer>().sharedMaterial = coreMat;
+            groundPool.GetComponent<MeshRenderer>().sharedMaterial = poolMat;
+
+            Quaternion beamRot = Quaternion.FromToRotation(Vector3.up, beamVec.normalized);
+            outerBeam.transform.position = beamCenter;
+            outerBeam.transform.rotation = beamRot;
+            coreBeam.transform.position = beamCenter;
+            coreBeam.transform.rotation = beamRot;
+            groundPool.transform.position = groundImpact;
+
+            const float duration = 0.78f;
+            float elapsed = 0f;
+            while (elapsed < duration)
+            {
+                elapsed += Time.deltaTime;
+                float t = Mathf.Clamp01(elapsed / duration);
+                float fade = t < 0.75f ? 1f : (1f - (t - 0.75f) / 0.25f);
+                float pulse = 1f + 0.14f * Mathf.Sin(Time.time * 36f);
+
+                outerBeam.transform.localScale = new Vector3(1.65f * pulse * fade, beamLen * 0.5f, 1.65f * pulse * fade);
+                coreBeam.transform.localScale = new Vector3(0.72f * pulse * fade, beamLen * 0.5f, 0.72f * pulse * fade);
+                float poolRad = Mathf.Lerp(1.8f, 5.4f, Mathf.Clamp01(t * 2.2f)) * pulse;
+                groundPool.transform.localScale = new Vector3(poolRad, 0.08f, poolRad * 1.25f);
+
+                Color oc = outerMat.color; oc.a = 0.80f * fade; outerMat.color = oc;
+                Color cc = coreMat.color; cc.a = 0.96f * fade; coreMat.color = cc;
+                Color pc = poolMat.color; pc.a = 0.82f * fade; poolMat.color = pc;
+                yield return null;
+            }
+
+            Destroy(outerBeam);
+            Destroy(coreBeam);
+            Destroy(groundPool);
+            Destroy(outerMat);
+            Destroy(coreMat);
+            Destroy(poolMat);
         }
 
         private void HandleDoubleJump(Vector3 worldPos)

@@ -117,8 +117,9 @@ namespace ActionDemo
             if (timerRoot == null) return;
 
             bool showIntro = player.IsInDragonIntro3s;
+            bool showQ22 = player.IsInQ22BreathCutscene;
             bool showActive = player.IsInDragonForm;
-            bool visible = showIntro || showActive;
+            bool visible = showIntro || showQ22 || showActive;
 
             if (timerRoot.gameObject.activeSelf != visible)
             {
@@ -128,10 +129,17 @@ namespace ActionDemo
 
             if (showIntro)
             {
-                subtitleText.text = "【极轨终结 · 大招动画模拟（无敌）】";
+                subtitleText.text = "【极轨终结 Q1 · 大招动画模拟（无敌）】";
                 subtitleText.color = new Color(1.00f, 0.78f, 0.36f, 0.78f);
                 bigTimerText.text = $"{player.DragonIntroRemaining:F2}";
                 bigTimerText.color = new Color(1.00f, 0.42f, 0.52f, 0.62f);
+            }
+            else if (showQ22)
+            {
+                subtitleText.text = "【处决的龙炎 Q2.2 · 终结演出（无敌）】";
+                subtitleText.color = new Color(1.00f, 0.38f, 0.68f, 0.85f);
+                bigTimerText.text = "龙炎";
+                bigTimerText.color = new Color(1.00f, 0.64f, 0.26f, 0.72f);
             }
             else
             {

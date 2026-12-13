@@ -253,6 +253,7 @@ namespace ActionDemo.Editor
             comboUi.worldCamera = cam;
             EnemyStatusTopBarUI.EnsureExistsOnCanvas(staminaUi.transform, enemy);
             SkillIconsHudUI.EnsureExistsOnCanvas(staminaUi.transform, player);
+            DragonFormTimerUI.EnsureExistsOnCanvas(staminaUi.transform, player);
 
             EditorSceneManager.MarkSceneDirty(scene);
             EditorSceneManager.SaveScene(scene, ScenePath);

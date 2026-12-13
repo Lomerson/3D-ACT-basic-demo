@@ -22,6 +22,8 @@ namespace ActionDemo
         DragonFormIntro3s,
         SkillECast,
         SkillE2DragonCombo,
+        Q21ExecutionDash,
+        Q22DragonBreath,
         PlungeAttack,
         NormalAttack,
         Hitstun,
@@ -205,6 +207,22 @@ namespace ActionDemo
         public float e2Stage2Damage = 360f;
         public float e2Stage2Toughness = 150f;
 
+        [Header("Two-Stage Dragon Finisher: Q2.1 (5m Auto, Last 2s) & Q2.2 (Aerial Downward Breath)")]
+        public float q21WindowDuration = 2.00f;
+        public float q21AutoTargetRange = 5.0f;
+        public float q21DashDistance = 5.6f;
+        public float q21DashDuration = 0.18f;
+        public float q21BoxWidth = 2.80f;
+        public float q21BoxLength = 5.60f;
+        public float q21Damage = 320f;
+        public float q21Toughness = 120f;
+        public float q22CutsceneDuration = 1.35f;
+        public float q22HoverHeight = 3.20f;
+        public float q22BoxWidth = 5.20f;
+        public float q22BoxLength = 8.50f;
+        public float q22TotalDamage = 680f;
+        public float q22TotalToughness = 260f;
+
         [Header("Enemy Magnetism & Collision Distances (Surface Gap)")]
         public float wasdCollisionGap = 0.20f;
         public float snapLockedGap = 0.10f;
@@ -305,11 +323,20 @@ namespace ActionDemo
         private float _currentUltEnergy;
         private float _ultQCooldownRemaining;
 
-        private enum DragonFormPhase { None, IntroCutscene3s, ActiveDragonForm }
+        private enum DragonFormPhase { None, IntroCutscene3s, ActiveDragonForm, Q22DragonBreathCutscene }
         private DragonFormPhase _dragonFormPhase = DragonFormPhase.None;
         private float _dragonIntroRemaining;
         private int _dragonIntroBurstsFired;
         private float _dragonFormRemaining;
+
+        // Q2.1 ("赤红的处决") & Q2.2 ("处决的龙炎") state
+        private int _q21CastsUsed;
+        private bool _isExecutingQ21;
+        private float _q21Timer;
+        private Vector3 _q21DashDir;
+        private float _q22Elapsed;
+        private int _q22HitsFired;
+        private Vector3 _q22StartPos;
 
         // Dragon R2 ("清醒边缘") & E2 ("天降赤锋") state
         private float _currentR2Energy;
@@ -344,6 +371,8 @@ namespace ActionDemo
         public event Action<int> OnSkillE2PhaseTriggered;
         public event Action OnUltimateQActivated;
         public event Action OnDragonIntroBurst;
+        public event Action<Vector3, Vector3> OnQ21ExecutionSlash;
+        public event Action<Vector3, Vector3> OnQ22DragonBreathFire;
         public event Action<bool> OnDragonFormChanged;
         public event Action<float> OnDragonFormExtended;
         public event Action OnPlayerHit;
@@ -372,15 +401,23 @@ namespace ActionDemo
         public bool IsSkillE2Slamming => _skillE2Phase == SkillE2Phase.AirSlam;
         public bool IsInDragonIntro3s => _dragonFormPhase == DragonFormPhase.IntroCutscene3s;
         public bool IsInDragonForm => _dragonFormPhase == DragonFormPhase.ActiveDragonForm;
+        public bool IsInQ22BreathCutscene => _dragonFormPhase == DragonFormPhase.Q22DragonBreathCutscene;
+        public bool IsExecutingQ21 => _isExecutingQ21;
+        public bool IsQ21WindowOpen => IsInDragonForm && _dragonFormRemaining <= q21WindowDuration;
+        public int Q21MaxCharges => Mathf.Min(3, 1 + _e2CastsUsed);
+        public int Q21ChargesRemaining => Mathf.Max(0, Q21MaxCharges - _q21CastsUsed);
+        public bool CanTriggerQ21Now => IsQ21WindowOpen && Q21ChargesRemaining > 0 && !_isExecutingQ21;
+        public bool CanTriggerQ22ManuallyNow => IsQ21WindowOpen && Q21ChargesRemaining <= 0 && !_isExecutingQ21;
         public float DragonIntroRemaining => Mathf.Max(0f, _dragonIntroRemaining);
         public float DragonFormTimeRemaining => Mathf.Max(0f, _dragonFormRemaining);
+        public float Q22CutsceneRemaining => IsInQ22BreathCutscene ? Mathf.Max(0f, q22CutsceneDuration - _q22Elapsed) : 0f;
         public float CurrentR2Energy => _currentR2Energy;
         public float MaxR2Energy => maxR2Energy;
         public float R2EnergyNormalized => maxR2Energy > 0f ? Mathf.Clamp01(_currentR2Energy / maxR2Energy) : 0f;
         public int E2CastsUsed => _e2CastsUsed;
         public int E2CastsRemaining => Mathf.Max(0, maxE2CastsPerDragonForm - _e2CastsUsed);
         public bool IsSkillE2Ready => IsInDragonForm && _currentR2Energy >= maxR2Energy - 0.01f && _e2CastsUsed < maxE2CastsPerDragonForm && !IsExecutingSkillE2;
-        public bool IsInvincible => _isPerfectDodging || _isSecondDodging || IsExecutingAnyCounter || IsInDragonIntro3s || IsExecutingSkillE2;
+        public bool IsInvincible => _isPerfectDodging || _isSecondDodging || IsExecutingAnyCounter || IsInDragonIntro3s || IsExecutingSkillE2 || _isExecutingQ21 || IsInQ22BreathCutscene;
         public bool IsInHitstun => _hitstunTimer > 0f || _isHeavyLaunched;
         public bool IsHeavyLaunched => _isHeavyLaunched;
         public float HitstunRemaining => _isHeavyLaunched ? Mathf.Max(0.1f, _heavyLaunchRecoveryTimer) : Mathf.Max(0f, _hitstunTimer);
@@ -512,13 +549,23 @@ namespace ActionDemo
                 return;
             }
 
-            // Active 13.00s Full Dragon Form countdown
+            // Q2.2 Aerial Downward Dragon Breath Cutscene: player invincible, enemy paused!
+            if (IsInQ22BreathCutscene)
+            {
+                UpdateQ22DragonBreathCutscene(dt);
+                UpdateStateEnum(false);
+                return;
+            }
+
+            // Active 13.00s Full Dragon Form countdown (auto-triggers Q2.2 when timer hits 0.00s)
             if (IsInDragonForm)
             {
                 _dragonFormRemaining = Mathf.Max(0f, _dragonFormRemaining - dt);
-                if (_dragonFormRemaining <= 0f)
+                if (_dragonFormRemaining <= 0f && !_isExecutingQ21)
                 {
-                    ExitDragonForm();
+                    StartQ22DragonBreathCutscene();
+                    UpdateStateEnum(false);
+                    return;
                 }
             }
 
@@ -533,9 +580,17 @@ namespace ActionDemo
             }
 
             // Hitstun recovery (0.5s after getting hit by enemy) overrides player inputs
-            if (IsInDragonIntro3s)
+            if (IsInQ22BreathCutscene)
+            {
+                CurrentState = CharacterActionState.Q22DragonBreath;
+            }
+            else if (IsInDragonIntro3s)
             {
                 CurrentState = CharacterActionState.DragonFormIntro3s;
+            }
+            else if (_isExecutingQ21)
+            {
+                CurrentState = CharacterActionState.Q21ExecutionDash;
             }
             else if (IsInHitstun)
             {
@@ -551,6 +606,14 @@ namespace ActionDemo
                 UpdatePerfectCounter(dt);
                 UpdateStamina(dt, hasMoveInput);
                 UpdateStateEnum(hasMoveInput);
+                return;
+            }
+
+            // Q2.1 ("赤红的处决") high-speed pierce execution
+            if (_isExecutingQ21)
+            {
+                UpdateQ21ExecutionDash(dt);
+                UpdateStateEnum(false);
                 return;
             }
 
@@ -727,8 +790,24 @@ namespace ActionDemo
 
         public bool TryActivateUltimateQ()
         {
-            if (IsInDragonIntro3s) return false;
-            if (IsInDragonForm) return false;
+            if (IsInDragonIntro3s || IsInQ22BreathCutscene) return false;
+
+            // During Full Dragon Form final 2.00s window: Q triggers Q2.1 (1..3 dashes), then Q2.2!
+            if (IsInDragonForm)
+            {
+                if (!IsQ21WindowOpen || _isExecutingQ21) return false;
+                if (Q21ChargesRemaining > 0)
+                {
+                    StartQ21ExecutionDash();
+                    return true;
+                }
+                else
+                {
+                    StartQ22DragonBreathCutscene();
+                    return true;
+                }
+            }
+
             if (!IsUltQReadyToCast) return false;
 
             // Consume all R1 energy and start 3.00s Q1 cutscene simulation before entering 13.00s Full Dragon Form
@@ -781,7 +860,199 @@ namespace ActionDemo
                 _dragonFormRemaining = dragonFormBaseDuration;
                 _currentR2Energy = 0f;
                 _e2CastsUsed = 0;
+                _q21CastsUsed = 0;
+                _isExecutingQ21 = false;
                 OnDragonFormChanged?.Invoke(true);
+            }
+        }
+
+        private void StartQ21ExecutionDash()
+        {
+            CancelNormalAttackAndResetCombo();
+            _skillE2Phase = SkillE2Phase.None;
+            if (_isDashing) EndDashState();
+
+            _q21CastsUsed++;
+            _isExecutingQ21 = true;
+            _q21Timer = 0f;
+
+            // 5.0m auto-target range: face enemy if <= 5.0m, else pierce along current forward direction
+            if (targetEnemy != null && GetSurfaceGapToEnemy() <= q21AutoTargetRange)
+            {
+                FaceEnemyImmediately();
+            }
+            _q21DashDir = transform.forward;
+            _q21DashDir.y = 0f;
+            if (_q21DashDir.sqrMagnitude < 0.0001f) _q21DashDir = Vector3.forward;
+            _q21DashDir.Normalize();
+
+            Vector3 startPos = transform.position;
+
+            if (_attackGroundProjector != null)
+            {
+                _attackGroundProjector.Show(
+                    startPos,
+                    _q21DashDir,
+                    0f,
+                    q21BoxWidth,
+                    q21BoxLength,
+                    BlueHitboxGroundColor,
+                    0.018f);
+            }
+
+            // Single wide pierce hit check along the dash path
+            if (targetEnemy != null)
+            {
+                bool hit = GroundHitboxProjector.CuboidOverlapsVerticalCylinder(
+                    startPos,
+                    _q21DashDir,
+                    0f,
+                    q21BoxWidth,
+                    q21BoxLength,
+                    0f,
+                    attackHandHeight + 0.6f,
+                    targetEnemy.transform.position,
+                    targetEnemy.bodyRadius,
+                    targetEnemy.bodyHeight);
+
+                if (hit)
+                {
+                    targetEnemy.ReceivePlayerAttack(startPos, q21Damage, q21Toughness, true);
+                }
+            }
+
+            OnQ21ExecutionSlash?.Invoke(startPos, _q21DashDir);
+            OnUltimateQActivated?.Invoke();
+        }
+
+        private void UpdateQ21ExecutionDash(float dt)
+        {
+            _q21Timer += dt;
+            float speed = q21DashDistance / Mathf.Max(0.05f, q21DashDuration);
+            Vector3 moveDelta = _q21DashDir * (speed * dt);
+            // Allow sliding smoothly past enemy's flank during piercing execution dash
+            moveDelta = ConstrainHorizontalDeltaAgainstEnemy(transform.position, moveDelta, false, true);
+            _cc.Move(moveDelta + Vector3.up * (groundedStickVelocity * dt));
+
+            if (_q21Timer >= q21DashDuration)
+            {
+                _isExecutingQ21 = false;
+                if (_attackGroundProjector != null) _attackGroundProjector.Hide();
+                if (_dragonFormRemaining <= 0f)
+                {
+                    StartQ22DragonBreathCutscene();
+                }
+            }
+        }
+
+        private void StartQ22DragonBreathCutscene()
+        {
+            CancelNormalAttackAndResetCombo();
+            _isExecutingQ21 = false;
+            _skillE2Phase = SkillE2Phase.None;
+            if (_isDashing) EndDashState();
+            if (_attackGroundProjector != null) _attackGroundProjector.Hide();
+
+            _dragonFormPhase = DragonFormPhase.Q22DragonBreathCutscene;
+            _q22Elapsed = 0f;
+            _q22HitsFired = 0;
+            _q22StartPos = new Vector3(transform.position.x, 0f, transform.position.z);
+            _planarVelocity = Vector3.zero;
+            _verticalVelocity = 0f;
+
+            // Face enemy if within 14m before leaping up to breathe dragon flame downward
+            if (targetEnemy != null && GetSurfaceGapToEnemy() <= 14.0f)
+            {
+                FaceEnemyImmediately();
+            }
+
+            // Pause enemy attack cycle during Q2.2 ultimate animation
+            if (targetEnemy != null)
+            {
+                targetEnemy.SetCutscenePaused(true);
+            }
+
+            OnUltimateQActivated?.Invoke();
+        }
+
+        private void UpdateQ22DragonBreathCutscene(float dt)
+        {
+            _q22Elapsed += dt;
+
+            // Phase A (0.00~0.28s): Leap up to 3.2m hover height
+            // Phase B (0.28~1.05s): Hover & breathe giant crimson-pink dragon beam downward onto ground
+            // Phase C (1.05~1.35s): Descend smoothly back to ground and exit Full Dragon Form
+            float targetY;
+            if (_q22Elapsed < 0.28f)
+            {
+                float t = _q22Elapsed / 0.28f;
+                targetY = Mathf.Lerp(0f, q22HoverHeight, 1f - (1f - t) * (1f - t));
+            }
+            else if (_q22Elapsed < 1.05f)
+            {
+                targetY = q22HoverHeight + Mathf.Sin((_q22Elapsed - 0.28f) * 8f) * 0.08f;
+            }
+            else
+            {
+                float t = Mathf.Clamp01((_q22Elapsed - 1.05f) / Mathf.Max(0.05f, q22CutsceneDuration - 1.05f));
+                targetY = Mathf.Lerp(q22HoverHeight, 0f, t * t);
+            }
+
+            float deltaY = targetY - transform.position.y;
+            _cc.Move(Vector3.up * deltaY);
+
+            // Fire downward dragon breath beam & ground hitbox at 0.30s, plus second impact pulse at 0.72s
+            if (_q22HitsFired == 0 && _q22Elapsed >= 0.30f)
+            {
+                _q22HitsFired = 1;
+                if (_skillGroundProjector != null)
+                {
+                    _skillGroundProjector.Show(
+                        _q22StartPos,
+                        transform.forward,
+                        0.4f,
+                        q22BoxWidth,
+                        q22BoxLength,
+                        BlueHitboxGroundColor,
+                        0.018f);
+                    _skillBoxDisplayTimer = 0.78f;
+                }
+
+                OnQ22DragonBreathFire?.Invoke(transform.position + Vector3.up * 1.45f, transform.forward);
+                DealQ22BreathHitSlice(0.5f);
+            }
+            else if (_q22HitsFired == 1 && _q22Elapsed >= 0.72f)
+            {
+                _q22HitsFired = 2;
+                DealQ22BreathHitSlice(0.5f);
+            }
+
+            if (_q22Elapsed >= q22CutsceneDuration)
+            {
+                if (_skillGroundProjector != null) _skillGroundProjector.Hide();
+                ExitDragonForm();
+            }
+        }
+
+        private void DealQ22BreathHitSlice(float fraction)
+        {
+            if (targetEnemy == null) return;
+
+            bool hit = GroundHitboxProjector.CuboidOverlapsVerticalCylinder(
+                _q22StartPos,
+                transform.forward,
+                0.4f,
+                q22BoxWidth,
+                q22BoxLength,
+                0f,
+                q22HoverHeight + 1.0f,
+                targetEnemy.transform.position,
+                targetEnemy.bodyRadius,
+                targetEnemy.bodyHeight);
+
+            if (hit)
+            {
+                targetEnemy.ReceivePlayerAttack(_q22StartPos, q22TotalDamage * fraction, q22TotalToughness * fraction, true);
             }
         }
 
@@ -806,6 +1077,8 @@ namespace ActionDemo
             _currentUltEnergy = 0f;
             _currentR2Energy = 0f;
             _e2CastsUsed = 0;
+            _q21CastsUsed = 0;
+            _isExecutingQ21 = false;
             _skillE2Phase = SkillE2Phase.None;
             _ultQCooldownRemaining = ultQCooldown;
             if (targetEnemy != null)
@@ -2545,9 +2818,17 @@ namespace ActionDemo
 
         private void UpdateStateEnum(bool hasMoveInput)
         {
-            if (IsInDragonIntro3s)
+            if (IsInQ22BreathCutscene)
+            {
+                CurrentState = CharacterActionState.Q22DragonBreath;
+            }
+            else if (IsInDragonIntro3s)
             {
                 CurrentState = CharacterActionState.DragonFormIntro3s;
+            }
+            else if (_isExecutingQ21)
+            {
+                CurrentState = CharacterActionState.Q21ExecutionDash;
             }
             else if (IsInHitstun)
             {

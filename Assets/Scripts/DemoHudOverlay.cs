@@ -75,18 +75,19 @@ namespace ActionDemo
             if (!showHud) return;
             EnsureStyles();
 
-            Rect panelRect = new Rect(16f, 16f, 452f, 342f);
+            Rect panelRect = new Rect(16f, 16f, 468f, 368f);
             GUI.Box(panelRect, GUIContent.none, _boxStyle);
 
             GUILayout.BeginArea(new Rect(panelRect.x + 14f, panelRect.y + 8f, panelRect.width - 28f, panelRect.height - 16f));
-            GUILayout.Label("真红·改 基础攻击模版 (v5)", _titleStyle);
+            GUILayout.Label("真红·改 重制战斗 Demo (完整闭环)", _titleStyle);
             GUILayout.Space(2f);
-            GUILayout.Label("• 地面左键 ：5段近战普攻（头顶段数 / 蓝框70%投影 / 3~5m面向 / ≤3m贴身0.1m）", _labelStyle);
-            GUILayout.Label("• 极限闪避 ：敌人红光后 0.2s ~ 0.7s 出招前按右键 → 1s角色慢动作无敌", _labelStyle);
-            GUILayout.Label("• 极限反击 ：极限闪避期间点【左键】 → 取消慢动作，无敌突进高伤高削韧快斩!", _labelStyle);
-            GUILayout.Label("• E 键小技能：无前摇大范围高伤高削韧瞬斩（5s CD）", _labelStyle);
-            GUILayout.Label("• Q 键大招 ：攻击与小技能充能，满能图标亮起，按 Q 耗尽能量进 10s CD", _labelStyle);
-            GUILayout.Label("• 腾空左键(>1m)：砸地攻击  |  左Alt/Esc：光标  |  H：显隐面板", _labelStyle);
+            GUILayout.Label("• 浅层龙化(强化1)：ASDW+长按右键(披风1/粉紫残影)，疾跑点左键→10m索敌飞踢", _labelStyle);
+            GUILayout.Label("• 极限闪避双分支：红光0.2~0.7s右键 → 左键常规反击 / 右键二段闪+左键升龙挑飞", _labelStyle);
+            GUILayout.Label("• E1 跃起下砸(5sCD)：命中浮空敌人狠砸回地追加高伤  |  敌人5普攻后1蓄力击飞重击", _labelStyle);
+            GUILayout.Label("• Q1 完全龙化(强化2)：3s过场模拟(无敌/停敌/3段伤) → 13s倒计时(披风2/火焰翅)", _labelStyle);
+            GUILayout.Label("• 龙化 E2 天降赤锋：A2/砸地攒R2满释放(无CD/上限5次)，挑飞+砸地并延长+0.5s!", _labelStyle);
+            GUILayout.Label("• 龙化最后2s按Q：Q2.1(5m索敌1~3段穿梭) → 耗尽按Q或归零自动释放 Q2.2 跳起龙炎", _labelStyle);
+            GUILayout.Label("• 左Alt/Esc：光标  |  H：显隐面板  |  敌人锁血≥1，5s不受击回满血", _labelStyle);
 
             if (player != null)
             {
@@ -145,6 +146,8 @@ namespace ActionDemo
                 case CharacterActionState.DragonFormIntro3s: return "Q1·沸血赤红过场!";
                 case CharacterActionState.SkillECast: return "E1·空地重砸";
                 case CharacterActionState.SkillE2DragonCombo: return "E2·天降赤锋 (+0.5s)!";
+                case CharacterActionState.Q21ExecutionDash: return "Q2.1·赤红的处决!";
+                case CharacterActionState.Q22DragonBreath: return "Q2.2·处决的龙炎!";
                 case CharacterActionState.PlungeAttack: return p.IsEnhanced1 ? "强化1砸地攻击!" : "砸地攻击!";
                 case CharacterActionState.NormalAttack: return $"普攻第 {p.CurrentComboStage} 段";
                 case CharacterActionState.Hitstun: return "受击击退后摇";

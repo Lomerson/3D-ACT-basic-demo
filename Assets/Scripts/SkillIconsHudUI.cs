@@ -280,6 +280,80 @@ namespace ActionDemo
         {
             if (ultQRoot == null) return;
 
+            bool inDragon = player.IsInDragonForm || player.IsInDragonIntro3s || player.IsInQ22BreathCutscene;
+            if (inDragon)
+            {
+                bool q21Ready = player.CanTriggerQ21Now;
+                bool q22Ready = player.CanTriggerQ22ManuallyNow;
+                bool highlight = q21Ready || q22Ready || player.IsInQ22BreathCutscene;
+
+                if (ultQEnergyFillRing != null)
+                {
+                    ultQEnergyFillRing.fillAmount = player.IsInDragonForm
+                        ? Mathf.Clamp01(player.DragonFormTimeRemaining / Mathf.Max(0.1f, player.dragonFormBaseDuration))
+                        : 1f;
+                    ultQEnergyFillRing.color = highlight ? UltEnergyRingFull : new Color(0.95f, 0.36f, 0.88f, 0.92f);
+                }
+
+                if (ultQReadyHalo != null)
+                {
+                    ultQReadyHalo.enabled = highlight;
+                    if (highlight)
+                    {
+                        float pulse = 0.5f + 0.5f * Mathf.Sin(Time.time * 10f);
+                        ultQReadyHalo.color = new Color(1.00f, 0.32f, 0.62f, Mathf.Lerp(0.45f, 0.95f, pulse));
+                        float haloScale = Mathf.Lerp(0.98f, 1.12f, pulse);
+                        ultQReadyHalo.rectTransform.localScale = new Vector3(haloScale, haloScale, 1f);
+                    }
+                }
+
+                if (ultQCoreDisc != null)
+                {
+                    ultQCoreDisc.color = highlight
+                        ? Color.Lerp(UltReadyCoreA, new Color(0.96f, 0.24f, 0.72f, 0.98f), 0.5f + 0.5f * Mathf.Sin(Time.time * 10f))
+                        : new Color(0.24f, 0.12f, 0.28f, 0.90f);
+                }
+
+                if (ultQCooldownOverlay != null) ultQCooldownOverlay.enabled = false;
+
+                if (ultQCenterText != null)
+                {
+                    if (player.IsInQ22BreathCutscene)
+                    {
+                        ultQCenterText.text = "龙炎!";
+                        ultQCenterText.fontSize = 22;
+                        ultQCenterText.color = new Color(1.00f, 0.92f, 0.45f, 1f);
+                    }
+                    else if (q21Ready)
+                    {
+                        ultQCenterText.text = $"处决\nx{player.Q21ChargesRemaining}";
+                        ultQCenterText.fontSize = 18;
+                        ultQCenterText.color = new Color(1.00f, 0.96f, 0.76f, 1f);
+                    }
+                    else if (q22Ready)
+                    {
+                        ultQCenterText.text = "龙炎";
+                        ultQCenterText.fontSize = 22;
+                        ultQCenterText.color = new Color(1.00f, 0.92f, 0.45f, 1f);
+                    }
+                    else
+                    {
+                        ultQCenterText.text = $"{player.DragonFormTimeRemaining:F1}s";
+                        ultQCenterText.fontSize = 18;
+                        ultQCenterText.color = new Color(0.95f, 0.76f, 1.00f, 0.95f);
+                    }
+                }
+
+                float dScale = highlight ? (1f + 0.05f * Mathf.Sin(Time.time * 10f)) : 1f;
+                if (_ultQPopTimer > 0f)
+                {
+                    _ultQPopTimer = Mathf.Max(0f, _ultQPopTimer - dt);
+                    dScale = 1f + Mathf.Sin((_ultQPopTimer / 0.28f) * Mathf.PI) * 0.22f;
+                }
+                ultQRoot.localScale = new Vector3(dScale, dScale, 1f);
+                return;
+            }
+
             float energyNorm = player.UltEnergyNormalized;
             bool energyFull = player.IsUltEnergyFull;
             bool onCd = player.UltQCooldownRemaining > 0f;
