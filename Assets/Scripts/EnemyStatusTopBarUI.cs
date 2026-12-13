@@ -229,6 +229,14 @@ namespace ActionDemo
                         ? "【瘫痪中 · 韧性恢复中（期间韧性免伤）】"
                         : "【破韧瘫痪! 扣除 1/5 最大血量 · 无法攻击】";
                 }
+                else if (enemy.IsAirborne)
+                {
+                    paralysisBannerText.text = "【浮空中 · E技能可发动空地砸击追加!】";
+                }
+                else if (enemy.IsHeavyAttackCharging)
+                {
+                    paralysisBannerText.text = "【警告：蓄力猛攻击飞预警!】";
+                }
                 else
                 {
                     paralysisBannerText.text = "";

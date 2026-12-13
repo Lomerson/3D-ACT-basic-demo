@@ -142,6 +142,7 @@ namespace ActionDemo
                 case CharacterActionState.PlungeAttack: return p.IsEnhanced1 ? "强化1砸地攻击!" : "砸地攻击!";
                 case CharacterActionState.NormalAttack: return $"普攻第 {p.CurrentComboStage} 段";
                 case CharacterActionState.Hitstun: return "受击击退后摇";
+                case CharacterActionState.KnockedAirborne: return "重击击飞!";
                 default: return p.CurrentState.ToString();
             }
         }

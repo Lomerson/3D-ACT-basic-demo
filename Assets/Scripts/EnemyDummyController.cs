@@ -3,16 +3,15 @@ using UnityEngine;
 namespace ActionDemo
 {
     /// <summary>
-    /// Immobile, super-armor boss/dummy stationed at the center of the arena (0, 0, 0) (v5):
-    /// - HP (max 10000, ~100 normal attacks; clamped >= 1 so it never dies) & Toughness (max 1000, ~25 normal attacks).
-    /// - Attack cycle (every 3.0s while not paralyzed):
-    ///   1) t = 0.0s: Eyes flash crimson-red (Nioh / NTE danger glint).
-    ///   2) t = 0.2s ~ 0.7s: Perfect Dodge ("极限闪避") active window!
-    ///   3) t = 0.7s: Unleashes wide melee attack in front (70% opacity red ground rectangle).
-    /// - Toughness Break & Paralysis ("瘫痪状态"):
-    ///   * Depleting Toughness to 0 instantly deducts 1/5 (20%) of Max HP and puts enemy into Paralysis (cannot attack, electric stun ring VFX).
-    ///   * 2.0s after entering Paralysis, Toughness begins recovering linearly over 8.0s (cannot be reduced during paralysis/recovery).
-    ///   * Once Toughness finishes recovering, enemy exits Paralysis and refills HP back to 100% Max HP.
+    /// Immobile, super-armor boss/dummy stationed at the center of the arena (0, 0, 0) (v6):
+    /// - Locked >= 1 HP (never dies); refills to 100% Max HP if undamaged for 5.0 seconds.
+    /// - Toughness (max 1000, ~25 normal hits) NEVER auto-regenerates unless broken to 0 (triggers 1/5 HP instant damage,
+    ///   Paralysis for 2s + 8s recovery without reducing toughness).
+    /// - Attack Cycle: Every 5 normal attacks is followed by 1 Heavy Charged Attack (slowly raises arm, sword enlarges & glows
+    ///   bright fiery red-gold over 1.45s, wider red box, launches player backward into the air on hit).
+    /// - Launchable Airborne State: Launch skills (Charge Strike / E2) lift enemy airborne for ~1.2s (interrupting attack cycle),
+    ///   and E1 / E2 air-slams slam it violently back to the ground with bonus damage & heavy stagger.
+    /// - Cutscene Pause: Supports pausing attack cycle during Q1 3s intro & Q2.2 Dragon Breath cutscene.
     /// </summary>
     public class EnemyDummyController : MonoBehaviour
     {
@@ -21,26 +20,31 @@ namespace ActionDemo
         public float bodyHeight = 2.32f;
         public float handHeight = 1.65f;
 
-        [Header("HP & Toughness (Stagger / Paralysis)")]
-        [Tooltip("~100 normal attacks (100 dmg each); clamped >= 1 so enemy never dies.")]
+        [Header("HP (1-HP Lock & 5s Out-of-Combat Full Regen) & Toughness")]
         public float maxHp = 10000f;
-        [Tooltip("~25 normal attacks (40 toughness dmg each).")]
+        public float outOfCombatHpRegenDelay = 5.0f;
         public float maxToughness = 1000f;
-        [Tooltip("Fraction of max HP deducted instantly on Toughness break (1/5 = 0.20).")]
         public float toughnessBreakHpRatio = 0.20f;
         public float paralysisRegenDelay = 2.0f;
         public float paralysisRegenDuration = 8.0f;
 
-        [Header("Attack Cycle (Red Flash -> 0.2s~0.7s Dodge Window -> 0.7s Attack)")]
+        [Header("Attack Cycle (5 Normal Attacks + 1 Heavy Charged Launch Attack)")]
         public float attackInterval = 3.0f;
+        public int normalAttacksBeforeHeavy = 5;
         public float perfectDodgeWindowStartDelay = 0.20f;
         public float redEyeLeadTime = 0.70f;
+        public float heavyPerfectDodgeStartDelay = 0.50f;
+        public float heavyChargeLeadTime = 1.45f;
         public float attackBoxForwardOffset = 0.18f;
         public float attackBoxWidth = 4.60f;
         public float attackBoxLength = 4.80f;
+        public float heavyAttackBoxWidth = 5.60f;
+        public float heavyAttackBoxLength = 5.80f;
         public float redBoxDisplayDuration = 0.28f;
 
-        [Header("Hit Tilt Reaction (Super Armor)")]
+        [Header("Airborne Launch & Hit Tilt Reaction")]
+        public float airbornePeakHeight = 1.65f;
+        public float slamStaggerDuration = 0.70f;
         public float hitTiltAngle = 13f;
         public float heavyHitTiltAngle = 19f;
         public float hitTiltRecoverSpeed = 11f;
@@ -49,15 +53,19 @@ namespace ActionDemo
         public Transform visualRoot;
         public Transform rightArmPivot;
         public Transform leftArmPivot;
+        public Transform heavyBladeTransform;
         public Transform eyeGlintFlareRoot;
         public Transform paralysisVfxRoot;
         public MeshRenderer leftEyeRenderer;
         public MeshRenderer rightEyeRenderer;
 
         private static readonly Color RedHitboxGroundColor = new Color(1.00f, 0.16f, 0.18f, 0.70f);
+        private static readonly Color HeavyRedHitboxColor = new Color(1.00f, 0.08f, 0.10f, 0.72f);
         private static readonly Color EyeIdleColor = new Color(0.55f, 0.14f, 0.18f, 1f);
         private static readonly Color EyeFlashBrightColor = new Color(1.00f, 0.08f, 0.12f, 1f);
         private static readonly Color EyeParalyzedDimColor = new Color(0.22f, 0.24f, 0.28f, 1f);
+        private static readonly Color BladeBaseColor = new Color(0.42f, 0.18f, 0.52f, 1f);
+        private static readonly Color BladeChargedGlowColor = new Color(1.00f, 0.36f, 0.12f, 1f);
 
         private ActionCharacterController _player;
         private GroundHitboxProjector _groundProjector;
@@ -67,33 +75,49 @@ namespace ActionDemo
         private AttackState _attackState = AttackState.Waiting;
         private float _cycleTimer;
         private float _stateTimer;
+        private int _normalAttacksCompleted;
+        private bool _isCurrentAttackHeavy;
         private Vector3 _lockedAttackForward = Vector3.back;
 
-        // HP, Toughness & Paralysis state
+        // HP, Toughness, Paralysis, Airborne & Cutscene state
         private float _currentHp = 10000f;
+        private float _lastDamagedTime = -100f;
         private float _currentToughness = 1000f;
         private bool _isParalyzed;
         private float _paralysisTimer;
+        private bool _isAirborne;
+        private float _airborneTimer;
+        private float _airborneDuration = 1.2f;
+        private float _slamStaggerTimer;
+        private bool _isCutscenePaused;
 
-        // Hit tilt reaction (purely visual tilt, zero knockback, zero attack interruption)
+        // Visual animation state
         private Vector2 _currentTiltAngles;
         private float _currentSlumpOffset;
         private float _currentSlumpPitch;
+        private float _currentAirborneHeight;
         private float _armorHitFlashTimer;
+        private Vector3 _bladeBaseScale = new Vector3(0.10f, 0.18f, 1.25f);
+        private Vector3 _bladeBaseLocalPos = new Vector3(0f, -0.68f, 0.48f);
+
         private Material _eyeRuntimeMat;
         private Material _flareRuntimeMat;
         private Material _armorRuntimeMat;
+        private Material _bladeRuntimeMat;
         private Material _paralysisVfxMat;
         private Color _armorBaseColor = new Color(0.20f, 0.21f, 0.26f, 1f);
 
-        /// <summary>
-        /// Requirement 1: Window starts 0.2s AFTER red-eye flash and ends when attack judgment occurs at 0.7s.
-        /// </summary>
-        public bool IsInPerfectDodgeWindow =>
-            !_isParalyzed
-            && _attackState == AttackState.TelegraphRedFlash
-            && _stateTimer >= perfectDodgeWindowStartDelay
-            && _stateTimer < redEyeLeadTime;
+        public bool IsInPerfectDodgeWindow
+        {
+            get
+            {
+                if (_isParalyzed || _isAirborne || _slamStaggerTimer > 0f || _isCutscenePaused) return false;
+                if (_attackState != AttackState.TelegraphRedFlash) return false;
+                float startDelay = _isCurrentAttackHeavy ? heavyPerfectDodgeStartDelay : perfectDodgeWindowStartDelay;
+                float leadTime = _isCurrentAttackHeavy ? heavyChargeLeadTime : redEyeLeadTime;
+                return _stateTimer >= startDelay && _stateTimer < leadTime;
+            }
+        }
 
         public Vector3 LockedAttackForward => _lockedAttackForward;
         public float CurrentHp => _currentHp;
@@ -104,6 +128,11 @@ namespace ActionDemo
         public float ToughnessNormalized => maxToughness > 0f ? Mathf.Clamp01(_currentToughness / maxToughness) : 1f;
         public bool IsParalyzed => _isParalyzed;
         public bool IsRecoveringToughness => _isParalyzed && _paralysisTimer >= paralysisRegenDelay;
+        public bool IsAirborne => _isAirborne;
+        public bool IsInSlamStagger => _slamStaggerTimer > 0f;
+        public bool IsHeavyAttackCharging => _attackState == AttackState.TelegraphRedFlash && _isCurrentAttackHeavy;
+        public int NormalAttacksSinceHeavy => _normalAttacksCompleted;
+        public float OutOfCombatRegenCountdown => _currentHp < maxHp ? Mathf.Max(0f, outOfCombatHpRegenDelay - (Time.time - _lastDamagedTime)) : 0f;
 
         public static EnemyDummyController EnsureExistsInScene(ActionCharacterController player)
         {
@@ -152,6 +181,15 @@ namespace ActionDemo
             EnemyStatusTopBarUI.EnsureExistsForEnemy(this);
         }
 
+        public void SetCutscenePaused(bool paused)
+        {
+            _isCutscenePaused = paused;
+            if (paused)
+            {
+                if (_groundProjector != null) _groundProjector.Hide();
+            }
+        }
+
         private void Update()
         {
             transform.position = _lockedPosition;
@@ -164,16 +202,44 @@ namespace ActionDemo
                 _player = Object.FindObjectOfType<ActionCharacterController>();
             }
 
-            if (_isParalyzed)
+            // Out-of-combat HP regeneration: 5.0s without taking damage refills HP to 100% (toughness never auto-regens unless broken)
+            if (_currentHp < maxHp && (Time.time - _lastDamagedTime) >= outOfCombatHpRegenDelay)
             {
-                UpdateParalysis(dt);
+                _currentHp = maxHp;
             }
-            else
+
+            if (!_isCutscenePaused)
             {
-                UpdateAttackCycle(dt);
+                if (_isAirborne)
+                {
+                    UpdateAirborne(dt);
+                }
+                else if (_slamStaggerTimer > 0f)
+                {
+                    _slamStaggerTimer = Mathf.Max(0f, _slamStaggerTimer - dt);
+                }
+
+                if (_isParalyzed)
+                {
+                    UpdateParalysis(dt);
+                }
+                else if (!_isAirborne && _slamStaggerTimer <= 0f)
+                {
+                    UpdateAttackCycle(dt);
+                }
             }
 
             UpdateVisualPoseAndEffects(dt);
+        }
+
+        private void UpdateAirborne(float dt)
+        {
+            _airborneTimer += dt;
+            if (_airborneTimer >= _airborneDuration)
+            {
+                _isAirborne = false;
+                _airborneTimer = 0f;
+            }
         }
 
         private void UpdateParalysis(float dt)
@@ -189,9 +255,8 @@ namespace ActionDemo
 
                 if (t >= 1f)
                 {
-                    // Toughness fully recovered -> exit Paralysis and refill HP to 100%!
+                    // Toughness fully recovered -> exit Paralysis (HP follows 5s out-of-combat rule, not reset here)
                     _currentToughness = maxToughness;
-                    _currentHp = maxHp;
                     _isParalyzed = false;
                     _paralysisTimer = 0f;
                     _attackState = AttackState.Waiting;
@@ -206,24 +271,55 @@ namespace ActionDemo
             _paralysisTimer = 0f;
             _currentToughness = 0f;
 
-            // Cancel any ongoing telegraph or active red hitbox immediately
+            CancelActiveAttack();
+
+            // Instantly deduct 1/5 of Max HP (clamped >= 1 HP lock)
+            DeductHp(maxHp * toughnessBreakHpRatio);
+        }
+
+        private void CancelActiveAttack()
+        {
             _attackState = AttackState.Waiting;
             _stateTimer = 0f;
+            _isCurrentAttackHeavy = false;
             if (_groundProjector != null) _groundProjector.Hide();
             if (eyeGlintFlareRoot != null && eyeGlintFlareRoot.gameObject.activeSelf)
             {
                 eyeGlintFlareRoot.gameObject.SetActive(false);
             }
-
-            // Instantly deduct 1/5 of Max HP (clamped >= 1 so enemy never dies)
-            DeductHp(maxHp * toughnessBreakHpRatio);
         }
 
         private void DeductHp(float amount)
         {
             if (amount <= 0f) return;
-            // Never let the dummy enemy actually die ("总之不能让敌人真的被打死")
+            _lastDamagedTime = Time.time;
+            // Strict 1-HP lock so the dummy enemy never dies
             _currentHp = Mathf.Max(1f, _currentHp - amount);
+        }
+
+        /// <summary>
+        /// Launches the enemy airborne (~1.2s) on uppercut/launch skills (Charge Strike / E2 first hit),
+        /// interrupting its current normal attack cycle.
+        /// </summary>
+        public void LaunchAirborne(float duration = 1.2f)
+        {
+            CancelActiveAttack();
+            _isAirborne = true;
+            _airborneTimer = 0f;
+            _airborneDuration = Mathf.Max(0.4f, duration);
+            _slamStaggerTimer = 0f;
+        }
+
+        /// <summary>
+        /// Slams an airborne enemy violently back to the ground (E1 / E2 air-slam follow-up),
+        /// applying bonus HP damage, bonus toughness break, and heavy stagger.
+        /// </summary>
+        public void SlamToGroundFromAirborne(Vector3 attackerWorldPos, float bonusHpDamage, float bonusToughnessDamage)
+        {
+            _isAirborne = false;
+            _airborneTimer = 0f;
+            _slamStaggerTimer = slamStaggerDuration;
+            ReceivePlayerAttack(attackerWorldPos, bonusHpDamage, bonusToughnessDamage, true);
         }
 
         private void UpdateAttackCycle(float dt)
@@ -242,9 +338,10 @@ namespace ActionDemo
 
                 case AttackState.TelegraphRedFlash:
                     _stateTimer += dt;
-                    if (_stateTimer >= redEyeLeadTime)
+                    float leadTime = _isCurrentAttackHeavy ? heavyChargeLeadTime : redEyeLeadTime;
+                    if (_stateTimer >= leadTime)
                     {
-                        ExecuteLargeMeleeAttack();
+                        ExecuteMeleeAttack();
                     }
                     break;
 
@@ -254,6 +351,7 @@ namespace ActionDemo
                     {
                         if (_groundProjector != null) _groundProjector.Hide();
                         _attackState = AttackState.Waiting;
+                        _isCurrentAttackHeavy = false;
                     }
                     break;
             }
@@ -261,6 +359,18 @@ namespace ActionDemo
 
         private void BeginRedEyeTelegraph()
         {
+            // Every 5 normal attacks is followed by 1 Heavy Charged Launch Attack
+            if (_normalAttacksCompleted >= normalAttacksBeforeHeavy)
+            {
+                _isCurrentAttackHeavy = true;
+                _normalAttacksCompleted = 0;
+            }
+            else
+            {
+                _isCurrentAttackHeavy = false;
+                _normalAttacksCompleted++;
+            }
+
             if (_player != null)
             {
                 Vector3 toPlayer = _player.transform.position - transform.position;
@@ -284,10 +394,14 @@ namespace ActionDemo
             _stateTimer = 0f;
         }
 
-        private void ExecuteLargeMeleeAttack()
+        private void ExecuteMeleeAttack()
         {
             _attackState = AttackState.Swinging;
             _stateTimer = 0f;
+
+            float boxW = _isCurrentAttackHeavy ? heavyAttackBoxWidth : attackBoxWidth;
+            float boxL = _isCurrentAttackHeavy ? heavyAttackBoxLength : attackBoxLength;
+            Color boxCol = _isCurrentAttackHeavy ? HeavyRedHitboxColor : RedHitboxGroundColor;
 
             if (_groundProjector != null)
             {
@@ -295,9 +409,9 @@ namespace ActionDemo
                     transform.position,
                     _lockedAttackForward,
                     attackBoxForwardOffset,
-                    attackBoxWidth,
-                    attackBoxLength,
-                    RedHitboxGroundColor,
+                    boxW,
+                    boxL,
+                    boxCol,
                     0.013f);
             }
 
@@ -307,17 +421,24 @@ namespace ActionDemo
                     transform.position,
                     _lockedAttackForward,
                     attackBoxForwardOffset,
-                    attackBoxWidth,
-                    attackBoxLength,
+                    boxW,
+                    boxL,
                     0f,
-                    handHeight,
+                    _isCurrentAttackHeavy ? handHeight + 0.55f : handHeight,
                     _player.transform.position,
                     _player.BodyRadius,
                     _player.BodyHeight);
 
                 if (hitPlayer)
                 {
-                    _player.ApplyHitFromEnemy(transform.position, _lockedAttackForward);
+                    if (_isCurrentAttackHeavy)
+                    {
+                        _player.ApplyHeavyLaunchFromEnemy(transform.position, _lockedAttackForward);
+                    }
+                    else
+                    {
+                        _player.ApplyHitFromEnemy(transform.position, _lockedAttackForward);
+                    }
                 }
             }
         }
@@ -325,27 +446,25 @@ namespace ActionDemo
         public bool CheckPerfectDodgeCondition(Vector3 dashStartPos, Vector3 dashDir, float dashDist, float playerRadius)
         {
             if (!IsInPerfectDodgeWindow) return false;
-            if (dashStartPos.y > handHeight) return false;
+            if (dashStartPos.y > handHeight + (_isCurrentAttackHeavy ? 0.55f : 0f)) return false;
+
+            float boxW = _isCurrentAttackHeavy ? heavyAttackBoxWidth : attackBoxWidth;
+            float boxL = _isCurrentAttackHeavy ? heavyAttackBoxLength : attackBoxLength;
 
             return GroundHitboxProjector.SweptCircleIntersectsBoxXZ(
                 transform.position,
                 _lockedAttackForward,
                 attackBoxForwardOffset,
-                attackBoxWidth,
-                attackBoxLength,
+                boxW,
+                boxL,
                 dashStartPos,
                 dashDir,
                 dashDist,
                 playerRadius);
         }
 
-        /// <summary>
-        /// Applies HP damage, Toughness (削韧) damage, and super-armor backward tilt reaction.
-        /// Toughness cannot be reduced while paralyzed/recovering.
-        /// </summary>
         public void ReceivePlayerAttack(Vector3 attackerWorldPos, float hpDamage, float toughnessDamage, bool isHeavyHit)
         {
-            // Visual backward tilt & armor hit flash
             Vector3 pushDir = transform.position - attackerWorldPos;
             pushDir.y = 0f;
             if (pushDir.sqrMagnitude < 0.0001f) pushDir = -transform.forward;
@@ -356,10 +475,8 @@ namespace ActionDemo
             _currentTiltAngles = new Vector2(localPush.z * mag, -localPush.x * mag);
             _armorHitFlashTimer = 0.11f;
 
-            // Deduct HP
             DeductHp(hpDamage);
 
-            // Deduct Toughness ONLY when not paralyzed ("在瘫痪恢复期间韧性条不会减少")
             if (!_isParalyzed && toughnessDamage > 0f)
             {
                 _currentToughness = Mathf.Max(0f, _currentToughness - toughnessDamage);
@@ -376,43 +493,75 @@ namespace ActionDemo
 
             _currentTiltAngles = Vector2.Lerp(_currentTiltAngles, Vector2.zero, 1f - Mathf.Exp(-hitTiltRecoverSpeed * dt));
 
-            float targetSlumpOffset = _isParalyzed ? -0.22f : 0f;
-            float targetSlumpPitch = _isParalyzed ? 26f : 0f;
-            float slumpBlend = 1f - Mathf.Exp(-10f * dt);
+            // Parabolic airborne lift (peaks cleanly at airbornePeakHeight)
+            float targetAirHeight = 0f;
+            float targetAirPitch = 0f;
+            if (_isAirborne)
+            {
+                float t = Mathf.Clamp01(_airborneTimer / Mathf.Max(0.1f, _airborneDuration));
+                // Quick rise, soft hover, crisp fall
+                targetAirHeight = Mathf.Sin(t * Mathf.PI) * airbornePeakHeight;
+                targetAirPitch = -18f * Mathf.Sin(t * Mathf.PI);
+            }
+            _currentAirborneHeight = Mathf.Lerp(_currentAirborneHeight, targetAirHeight, 1f - Mathf.Exp(-18f * dt));
+
+            bool isSlumped = _isParalyzed || _slamStaggerTimer > 0f;
+            float targetSlumpOffset = isSlumped ? -0.22f : 0f;
+            float targetSlumpPitch = isSlumped ? 26f : 0f;
+            float slumpBlend = 1f - Mathf.Exp(-12f * dt);
             _currentSlumpOffset = Mathf.Lerp(_currentSlumpOffset, targetSlumpOffset, slumpBlend);
             _currentSlumpPitch = Mathf.Lerp(_currentSlumpPitch, targetSlumpPitch, slumpBlend);
 
-            visualRoot.localPosition = new Vector3(0f, _currentSlumpOffset, 0f);
-            visualRoot.localRotation = Quaternion.Euler(_currentTiltAngles.x + _currentSlumpPitch, 0f, _currentTiltAngles.y);
+            visualRoot.localPosition = new Vector3(0f, _currentSlumpOffset + _currentAirborneHeight, 0f);
+            visualRoot.localRotation = Quaternion.Euler(_currentTiltAngles.x + _currentSlumpPitch + targetAirPitch, 0f, _currentTiltAngles.y);
 
-            // Arm pose (drooped forward when paralyzed, raised/cleaving during attack)
+            // Arm & heavy charged blade visuals
             float targetRightArmPitch = 0f;
             float targetRightArmYaw = 0f;
             float targetLeftArmPitch = 0f;
+            float bladeChargeFactor = 0f;
 
-            if (_isParalyzed)
+            if (_isAirborne)
+            {
+                targetRightArmPitch = -65f;
+                targetLeftArmPitch = -65f;
+            }
+            else if (isSlumped)
             {
                 targetRightArmPitch = -24f;
                 targetLeftArmPitch = -24f;
             }
             else if (_attackState == AttackState.TelegraphRedFlash)
             {
-                float p = Mathf.Clamp01(_stateTimer / Mathf.Max(0.01f, redEyeLeadTime));
+                float lead = _isCurrentAttackHeavy ? heavyChargeLeadTime : redEyeLeadTime;
+                float p = Mathf.Clamp01(_stateTimer / Mathf.Max(0.01f, lead));
                 float eased = 1f - Mathf.Pow(1f - p, 2f);
-                targetRightArmPitch = Mathf.Lerp(0f, -138f, eased);
-                targetRightArmYaw = Mathf.Lerp(0f, 24f, eased);
-                targetLeftArmPitch = Mathf.Lerp(0f, -35f, eased);
+                if (_isCurrentAttackHeavy)
+                {
+                    // Slowly raises arm high overhead with glowing enlarged sword
+                    targetRightArmPitch = Mathf.Lerp(0f, -168f, eased);
+                    targetRightArmYaw = Mathf.Lerp(0f, 18f, eased);
+                    targetLeftArmPitch = Mathf.Lerp(0f, -52f, eased);
+                    bladeChargeFactor = eased;
+                }
+                else
+                {
+                    targetRightArmPitch = Mathf.Lerp(0f, -138f, eased);
+                    targetRightArmYaw = Mathf.Lerp(0f, 24f, eased);
+                    targetLeftArmPitch = Mathf.Lerp(0f, -35f, eased);
+                }
             }
             else if (_attackState == AttackState.Swinging)
             {
                 float p = Mathf.Clamp01(_stateTimer / Mathf.Max(0.01f, redBoxDisplayDuration));
                 float eased = 1f - Mathf.Pow(1f - p, 3.2f);
-                targetRightArmPitch = Mathf.Lerp(-138f, 36f, eased);
+                targetRightArmPitch = Mathf.Lerp(_isCurrentAttackHeavy ? -168f : -138f, 42f, eased);
                 targetRightArmYaw = Mathf.Lerp(24f, -38f, eased);
                 targetLeftArmPitch = 22f;
+                bladeChargeFactor = _isCurrentAttackHeavy ? (1f - eased * 0.5f) : 0f;
             }
 
-            float armBlend = 1f - Mathf.Exp(-24f * dt);
+            float armBlend = 1f - Mathf.Exp(-(_isCurrentAttackHeavy && _attackState == AttackState.TelegraphRedFlash ? 8f : 24f) * dt);
             if (rightArmPivot != null)
             {
                 rightArmPivot.localRotation = Quaternion.Slerp(
@@ -428,18 +577,50 @@ namespace ActionDemo
                     armBlend);
             }
 
+            // Enlarge & illuminate heavy blade during Heavy Attack charge
+            if (heavyBladeTransform != null)
+            {
+                float scaleMul = Mathf.Lerp(1.0f, 1.95f, bladeChargeFactor);
+                heavyBladeTransform.localScale = new Vector3(
+                    _bladeBaseScale.x * Mathf.Lerp(1f, 1.55f, bladeChargeFactor),
+                    _bladeBaseScale.y * Mathf.Lerp(1f, 1.55f, bladeChargeFactor),
+                    _bladeBaseScale.z * scaleMul);
+                heavyBladeTransform.localPosition = new Vector3(
+                    _bladeBaseLocalPos.x,
+                    _bladeBaseLocalPos.y,
+                    _bladeBaseLocalPos.z + (scaleMul - 1f) * 0.55f);
+            }
+
+            if (_bladeRuntimeMat != null)
+            {
+                Color bladeCol = Color.Lerp(BladeBaseColor, BladeChargedGlowColor, bladeChargeFactor);
+                _bladeRuntimeMat.color = bladeCol;
+                if (bladeChargeFactor > 0.02f)
+                {
+                    _bladeRuntimeMat.EnableKeyword("_EMISSION");
+                    float pulse = 1.6f + 1.4f * Mathf.Sin(Time.time * 18f);
+                    _bladeRuntimeMat.SetColor("_EmissionColor", BladeChargedGlowColor * (bladeChargeFactor * pulse));
+                }
+                else
+                {
+                    _bladeRuntimeMat.SetColor("_EmissionColor", Color.black);
+                }
+            }
+
             // Red-Eye Danger Glint Flare
             if (eyeGlintFlareRoot != null)
             {
-                if (!_isParalyzed && _attackState == AttackState.TelegraphRedFlash)
+                if (!_isParalyzed && !_isAirborne && !_isCutscenePaused && _attackState == AttackState.TelegraphRedFlash)
                 {
                     if (!eyeGlintFlareRoot.gameObject.activeSelf)
                         eyeGlintFlareRoot.gameObject.SetActive(true);
 
-                    float p = Mathf.Clamp01(_stateTimer / Mathf.Max(0.01f, redEyeLeadTime));
+                    float lead = _isCurrentAttackHeavy ? heavyChargeLeadTime : redEyeLeadTime;
+                    float p = Mathf.Clamp01(_stateTimer / Mathf.Max(0.01f, lead));
+                    float peakScale = _isCurrentAttackHeavy ? 2.15f : 1.48f;
                     float flareScale = p < 0.18f
-                        ? Mathf.Lerp(0.3f, 1.48f, p / 0.18f)
-                        : Mathf.Lerp(1.48f, 0.72f, (p - 0.18f) / 0.82f);
+                        ? Mathf.Lerp(0.3f, peakScale, p / 0.18f)
+                        : Mathf.Lerp(peakScale, peakScale * 0.55f, (p - 0.18f) / 0.82f);
 
                     if (Camera.main != null)
                     {
@@ -455,7 +636,7 @@ namespace ActionDemo
                 }
             }
 
-            // Paralysis orbiting electric stun rings & sparks VFX ("且有特效表明它处于瘫痪")
+            // Paralysis orbiting electric stun rings & sparks VFX
             if (paralysisVfxRoot != null)
             {
                 if (_isParalyzed)
@@ -507,7 +688,8 @@ namespace ActionDemo
             }
 
             _armorRuntimeMat = CharacterVisualBuilder.CreateRuntimeMaterial(_armorBaseColor, 0.35f, 0.50f, false);
-            Material trimMat = CharacterVisualBuilder.CreateRuntimeMaterial(new Color(0.42f, 0.18f, 0.52f), 0.25f, 0.6f, false);
+            Material trimMat = CharacterVisualBuilder.CreateRuntimeMaterial(BladeBaseColor, 0.25f, 0.6f, false);
+            _bladeRuntimeMat = CharacterVisualBuilder.CreateRuntimeMaterial(BladeBaseColor, 0.35f, 0.75f, false);
             Material headMat = CharacterVisualBuilder.CreateRuntimeMaterial(new Color(0.13f, 0.14f, 0.18f), 0.3f, 0.55f, false);
             _eyeRuntimeMat = CharacterVisualBuilder.CreateRuntimeMaterial(EyeIdleColor, 0.1f, 0.9f, true);
 
@@ -527,7 +709,17 @@ namespace ActionDemo
             if (visualRoot != null)
             {
                 Transform rArm = visualRoot.Find("RightArmPivot");
-                if (rArm != null) rightArmPivot = rArm;
+                if (rArm != null)
+                {
+                    rightArmPivot = rArm;
+                    Transform bladeTf = rArm.Find("EnemyHeavyBlade");
+                    if (bladeTf != null)
+                    {
+                        heavyBladeTransform = bladeTf;
+                        MeshRenderer bladeMr = bladeTf.GetComponent<MeshRenderer>();
+                        if (bladeMr != null) bladeMr.sharedMaterial = _bladeRuntimeMat;
+                    }
+                }
                 Transform lArm = visualRoot.Find("LeftArmPivot");
                 if (lArm != null) leftArmPivot = lArm;
                 Transform flare = visualRoot.Find("RedEyeGlintFlare");
@@ -612,8 +804,9 @@ namespace ActionDemo
             CreateVisualPart(PrimitiveType.Capsule, "RightArm", rightArmPivot,
                 new Vector3(0f, -0.34f, 0f), new Vector3(0.20f, 0.34f, 0.20f), _armorRuntimeMat);
 
-            CreateVisualPart(PrimitiveType.Cube, "EnemyHeavyBlade", rightArmPivot,
-                new Vector3(0f, -0.68f, 0.48f), new Vector3(0.10f, 0.18f, 1.25f), trimMat);
+            GameObject bladeGo = CreateVisualPart(PrimitiveType.Cube, "EnemyHeavyBlade", rightArmPivot,
+                _bladeBaseLocalPos, _bladeBaseScale, _bladeRuntimeMat);
+            heavyBladeTransform = bladeGo.transform;
 
             CreateVisualPart(PrimitiveType.Capsule, "LeftLeg", visualRoot,
                 new Vector3(-0.18f, 0.48f, 0f), new Vector3(0.22f, 0.48f, 0.22f), _armorRuntimeMat);
@@ -643,7 +836,6 @@ namespace ActionDemo
             stunRoot.transform.localPosition = new Vector3(0f, 2.38f, 0.10f);
             paralysisVfxRoot = stunRoot.transform;
 
-            // Orbiting golden-yellow stun shards & broken-poise halo around head + body sparks
             const int starNodes = 6;
             for (int i = 0; i < starNodes; i++)
             {
@@ -654,7 +846,6 @@ namespace ActionDemo
                 spark.transform.localRotation = Quaternion.Euler(45f, i * 60f, 35f);
             }
 
-            // Secondary lower electric arc ring around torso
             for (int i = 0; i < 4; i++)
             {
                 float angle = (i / 4f) * Mathf.PI * 2f + 0.4f;

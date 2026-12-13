@@ -20,7 +20,8 @@ namespace ActionDemo
         SkillECast,
         PlungeAttack,
         NormalAttack,
-        Hitstun
+        Hitstun,
+        KnockedAirborne
     }
 
     public enum NormalAttackSubPhase
@@ -150,10 +151,13 @@ namespace ActionDemo
         public float snapMaxRange = 3.00f;
         public float forceFaceMaxRange = 5.00f;
 
-        [Header("Player Hit Reaction")]
+        [Header("Player Hit Reaction & Heavy Knockback Launch")]
         public float hitstunDuration = 0.50f;
         public float hitKnockbackDistance = 1.45f;
         public float hitKnockbackMoveTime = 0.20f;
+        public float heavyLaunchHorizontalSpeed = 12.5f;
+        public float heavyLaunchUpwardVelocity = 8.4f;
+        public float heavyLaunchLandingRecovery = 0.34f;
 
         [Header("Stamina (BotW Style, Max 1000)")]
         public float maxStamina = 1000f;
@@ -232,11 +236,13 @@ namespace ActionDemo
         private float _currentUltEnergy;
         private float _ultQCooldownRemaining;
 
-        // Hitstun state
+        // Hitstun & Heavy Knockback Launch state
         private float _hitstunTimer;
         private float _hitstunElapsed;
         private Vector3 _hitKnockbackDir;
         private float _hitKnockbackMoved;
+        private bool _isHeavyLaunched;
+        private float _heavyLaunchRecoveryTimer;
 
         // Stamina state
         private float _currentStamina = 1000f;
@@ -269,8 +275,9 @@ namespace ActionDemo
         public bool IsPerfectCounterStriking => _counterPhase == CounterPhase.Striking;
         public bool IsExecutingFlyingKick => _flyingKickPhase != FlyingKickPhase.None;
         public bool IsInvincible => _isPerfectDodging || IsExecutingPerfectCounter;
-        public bool IsInHitstun => _hitstunTimer > 0f;
-        public float HitstunRemaining => Mathf.Max(0f, _hitstunTimer);
+        public bool IsInHitstun => _hitstunTimer > 0f || _isHeavyLaunched;
+        public bool IsHeavyLaunched => _isHeavyLaunched;
+        public float HitstunRemaining => _isHeavyLaunched ? Mathf.Max(0.1f, _heavyLaunchRecoveryTimer) : Mathf.Max(0f, _hitstunTimer);
         public bool IsFastRunning => _isFastRunning;
         public bool IsEnhanced1 => _isEnhanced1;
         public bool IsPlunging => _plungePhase != PlungePhase.None;
@@ -1460,8 +1467,77 @@ namespace ActionDemo
             OnPlayerHit?.Invoke();
         }
 
+        public void ApplyHeavyLaunchFromEnemy(Vector3 enemyWorldPos, Vector3 enemyAttackForward)
+        {
+            if (IsInvincible) return;
+
+            CancelNormalAttackAndResetCombo();
+            if (_isDashing) EndDashState();
+
+            _plungePhase = PlungePhase.None;
+            _flyingKickPhase = FlyingKickPhase.None;
+            if (_attackGroundProjector != null) _attackGroundProjector.Hide();
+            _exitEnhancedAfterPlunge = false;
+            _isFastRunning = false;
+            _trackingEnhanced1Hold = false;
+            _earnedEnhanced1FromHold = false;
+
+            Vector3 kbDir = transform.position - enemyWorldPos;
+            kbDir.y = 0f;
+            if (kbDir.sqrMagnitude < 0.0001f)
+            {
+                kbDir = enemyAttackForward;
+                kbDir.y = 0f;
+            }
+            _hitKnockbackDir = kbDir.sqrMagnitude > 0.0001f ? kbDir.normalized : Vector3.back;
+            transform.rotation = Quaternion.LookRotation(-_hitKnockbackDir, Vector3.up);
+
+            _isHeavyLaunched = true;
+            _hitstunTimer = 0f;
+            _heavyLaunchRecoveryTimer = 0f;
+            _planarVelocity = _hitKnockbackDir * heavyLaunchHorizontalSpeed;
+            _verticalVelocity = heavyLaunchUpwardVelocity;
+            _isGrounded = false;
+            _jumpedSinceGrounded = true;
+
+            OnPlayerHit?.Invoke();
+        }
+
         private void UpdateHitstun(float dt)
         {
+            if (_isHeavyLaunched)
+            {
+                if (_heavyLaunchRecoveryTimer > 0f)
+                {
+                    // Brief getup stagger after hitting the ground
+                    _heavyLaunchRecoveryTimer = Mathf.Max(0f, _heavyLaunchRecoveryTimer - dt);
+                    _planarVelocity = Vector3.MoveTowards(_planarVelocity, Vector3.zero, 28f * dt);
+                    Vector3 slideDelta = ConstrainHorizontalDeltaAgainstEnemy(transform.position, _planarVelocity * dt, false, false);
+                    _cc.Move(slideDelta + Vector3.up * (groundedStickVelocity * dt));
+
+                    if (_heavyLaunchRecoveryTimer <= 0f)
+                    {
+                        _isHeavyLaunched = false;
+                        _planarVelocity = Vector3.zero;
+                    }
+                    return;
+                }
+
+                // Airborne parabolic knockback arc
+                float launchDeltaY = (_verticalVelocity + 0.5f * gravity * dt) * dt;
+                _verticalVelocity += gravity * dt;
+                Vector3 airDelta = ConstrainHorizontalDeltaAgainstEnemy(transform.position, _planarVelocity * dt, false, false);
+                _cc.Move(airDelta + Vector3.up * launchDeltaY);
+
+                if (_cc.isGrounded && _verticalVelocity <= 0f)
+                {
+                    OnLandedOnGround();
+                    _verticalVelocity = groundedStickVelocity;
+                    _heavyLaunchRecoveryTimer = heavyLaunchLandingRecovery;
+                }
+                return;
+            }
+
             _hitstunTimer = Mathf.Max(0f, _hitstunTimer - dt);
             _hitstunElapsed += dt;
 
@@ -1914,7 +1990,7 @@ namespace ActionDemo
         {
             if (IsInHitstun)
             {
-                CurrentState = CharacterActionState.Hitstun;
+                CurrentState = _isHeavyLaunched ? CharacterActionState.KnockedAirborne : CharacterActionState.Hitstun;
             }
             else if (IsExecutingPerfectCounter)
             {

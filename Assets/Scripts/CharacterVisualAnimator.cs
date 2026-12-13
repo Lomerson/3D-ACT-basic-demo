@@ -352,6 +352,16 @@ namespace ActionDemo
                     scarfPitch = -18f;
                     break;
 
+                case CharacterActionState.KnockedAirborne:
+                    targetBodyPitch = controller.IsGrounded ? -16f : -58f;
+                    bobOffset = controller.IsGrounded ? -0.14f : 0.08f;
+                    targetLeftArmRot = Quaternion.Euler(-78f, 0f, 44f);
+                    targetRightArmRot = Quaternion.Euler(-78f, 0f, -44f);
+                    leftLegAngle = 38f;
+                    rightLegAngle = -26f;
+                    scarfPitch = -42f;
+                    break;
+
                 case CharacterActionState.PerfectCounter:
                     if (controller.IsPerfectCounterStriking)
                     {
