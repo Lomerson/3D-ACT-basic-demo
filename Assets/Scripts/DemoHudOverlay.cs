@@ -136,9 +136,11 @@ namespace ActionDemo
                 case CharacterActionState.DashForward: return "向前突进";
                 case CharacterActionState.DashBackward: return "向后突进";
                 case CharacterActionState.PerfectDodge: return "极限闪避 (无敌)";
+                case CharacterActionState.SecondStageDodge: return "二段闪避 (拉开身位)";
                 case CharacterActionState.PerfectCounter: return "极限反击 (无敌)";
+                case CharacterActionState.ChargeStrikeLaunch: return "冲锋瞬击·升龙挑飞!";
                 case CharacterActionState.SprintFlyingKick: return "浅层龙化·冲锋飞踢!";
-                case CharacterActionState.SkillECast: return "E技能·瞬斩";
+                case CharacterActionState.SkillECast: return "E1·空地重砸";
                 case CharacterActionState.PlungeAttack: return p.IsEnhanced1 ? "强化1砸地攻击!" : "砸地攻击!";
                 case CharacterActionState.NormalAttack: return $"普攻第 {p.CurrentComboStage} 段";
                 case CharacterActionState.Hitstun: return "受击击退后摇";

@@ -220,7 +220,10 @@ namespace ActionDemo
         {
             if (perfectDodgeBannerRoot == null) return;
 
-            bool showSpecial = player.IsPerfectDodging || player.IsExecutingPerfectCounter;
+            bool showSpecial = player.IsPerfectDodging
+                               || player.IsSecondDodging
+                               || player.IsChargeStrikeWindowOpen
+                               || player.IsExecutingAnyCounter;
             if (!showSpecial || worldCamera == null || _canvasRect == null)
             {
                 if (perfectDodgeBannerRoot.gameObject.activeSelf)
@@ -232,14 +235,24 @@ namespace ActionDemo
 
             if (perfectDodgeBannerText != null)
             {
-                if (player.IsExecutingPerfectCounter)
+                if (player.IsExecutingChargeStrike)
+                {
+                    perfectDodgeBannerText.text = "冲锋瞬击 · 升龙挑飞!";
+                    perfectDodgeBannerText.color = new Color(1.00f, 0.48f, 1.00f, 1f);
+                }
+                else if (player.IsExecutingPerfectCounter)
                 {
                     perfectDodgeBannerText.text = "极限反击 · 无敌!";
                     perfectDodgeBannerText.color = new Color(1.00f, 0.86f, 0.28f, 1f);
                 }
+                else if (player.IsSecondDodging || player.IsChargeStrikeWindowOpen)
+                {
+                    perfectDodgeBannerText.text = "二段闪避 · 左键冲锋瞬击!";
+                    perfectDodgeBannerText.color = new Color(0.98f, 0.56f, 1.00f, 1f);
+                }
                 else
                 {
-                    perfectDodgeBannerText.text = "极限闪避 · 左键反击";
+                    perfectDodgeBannerText.text = "极限闪避 · 左反击 / 右二段闪";
                     perfectDodgeBannerText.color = new Color(0.42f, 0.95f, 1.00f, 1f);
                 }
             }

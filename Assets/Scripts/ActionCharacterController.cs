@@ -15,7 +15,9 @@ namespace ActionDemo
         DashForward,
         DashBackward,
         PerfectDodge,
+        SecondStageDodge,
         PerfectCounter,
+        ChargeStrikeLaunch,
         SprintFlyingKick,
         SkillECast,
         PlungeAttack,
@@ -95,6 +97,20 @@ namespace ActionDemo
         public float perfectCounterToughnessBreak = 160f;
         public float perfectCounterEnergyGain = 26f;
 
+        [Header("Second-Stage Perfect Dodge (R-R) & Charge Strike Launch (R-R-L)")]
+        public float secondDodgeDistance = 7.5f;
+        public float secondDodgeDuration = 0.24f;
+        public float chargeStrikeWindowDuration = 0.95f;
+        public float chargeStrikeRushSpeed = 44f;
+        public float chargeStrikeMaxRushTime = 0.28f;
+        public float chargeStrikeAttackDuration = 0.24f;
+        public float chargeStrikeBoxWidth = 2.50f;
+        public float chargeStrikeBoxLength = 2.70f;
+        public float chargeStrikeDamage = 360f;
+        public float chargeStrikeToughnessBreak = 150f;
+        public float chargeStrikeEnergyGain = 26f;
+        public float chargeStrikeLaunchAirborneDuration = 1.25f;
+
         [Header("Shallow Dragon (Enhanced 1) Sprint Flying Kick (10m Auto-Target)")]
         public float flyingKickAutoTargetRange = 10.0f;
         public float flyingKickRushSpeed = 36.0f;
@@ -131,16 +147,20 @@ namespace ActionDemo
         public float normalStage5ToughnessBreak = 65f;
         public float normalStage5EnergyGain = 15f;
 
-        [Header("Skill E (Zero Windup, 5s CD) & Ultimate Q (100 Energy, 10s CD)")]
+        [Header("Skill E1 (Leap-Slam + Air-Slam Bonus, 5s CD) & Ultimate Q (100 Energy, 10s CD)")]
         public float skillECooldown = 5.0f;
+        public float skillELeapDuration = 0.11f;
+        public float skillELeapHeight = 1.25f;
         public float skillEBoxWidth = 3.20f;
         public float skillEBoxLength = 3.40f;
-        public float skillEBoxHeight = 1.45f;
-        public float skillEDamage = 460f;
-        public float skillEToughnessBreak = 200f;
+        public float skillEBoxHeight = 2.40f;
+        public float skillEDamage = 420f;
+        public float skillEToughnessBreak = 180f;
+        public float skillEAirSlamBonusDamage = 260f;
+        public float skillEAirSlamBonusToughness = 100f;
         public float skillECastEnergyGain = 10f;
         public float skillEHitEnergyGain = 24f;
-        public float skillEPoseDuration = 0.22f;
+        public float skillEPoseDuration = 0.24f;
 
         public float maxUltEnergy = 100f;
         public float ultQCooldown = 10.0f;
@@ -190,21 +210,30 @@ namespace ActionDemo
         private bool _earnedEnhanced1FromHold;
         private float _rmbHoldTimer;
 
-        // Dash & Perfect Dodge state
+        // Dash, Perfect Dodge & Second-Stage Dodge state
         private bool _isDashing;
         private bool _isBackwardDash;
         private bool _isPerfectDodging;
+        private bool _isSecondDodging;
         private float _activeDashDuration = 0.26f;
         private float _dashTimer;
         private float _lastDashStartTime = -10f;
         private float _lastDashEndTime = -10f;
         private Vector3 _dashDirection;
         private float _currentDashDistance;
+        private float _chargeStrikeWindowTimer;
 
-        // Perfect Counter state
+        // Perfect Counter & Charge Strike Uppercut Launch state
         private enum CounterPhase { None, Rushing, Striking }
         private CounterPhase _counterPhase = CounterPhase.None;
         private float _counterPhaseTimer;
+        private bool _isCurrentCounterChargeStrike;
+
+        // Skill E1 Leap-Slam state
+        private enum SkillE1Phase { None, Leaping, Slamming }
+        private SkillE1Phase _skillE1Phase = SkillE1Phase.None;
+        private float _skillE1Timer;
+        private Vector3 _skillE1StartPos;
 
         // Shallow Dragon Sprint Flying Kick state
         private enum FlyingKickPhase { None, Rushing, Striking }
@@ -253,9 +282,11 @@ namespace ActionDemo
         public event Action<Vector3> OnPlungeImpact;
         public event Action<int> OnNormalAttackSwing;
         public event Action OnPerfectDodgeTriggered;
+        public event Action OnSecondDodgeTriggered;
         public event Action OnPerfectCounterStrike;
+        public event Action OnChargeStrikeUppercut;
         public event Action OnFlyingKickStrike;
-        public event Action OnSkillECast;
+        public event Action<bool> OnSkillECast;
         public event Action OnUltimateQActivated;
         public event Action OnPlayerHit;
         public event Action OnBlockedExhaustedRightClick;
@@ -271,10 +302,15 @@ namespace ActionDemo
         public bool IsDashing => _isDashing;
         public bool IsBackwardDash => _isBackwardDash;
         public bool IsPerfectDodging => _isPerfectDodging;
-        public bool IsExecutingPerfectCounter => _counterPhase != CounterPhase.None;
+        public bool IsSecondDodging => _isSecondDodging;
+        public bool IsChargeStrikeWindowOpen => _chargeStrikeWindowTimer > 0f;
+        public bool IsExecutingPerfectCounter => _counterPhase != CounterPhase.None && !_isCurrentCounterChargeStrike;
+        public bool IsExecutingChargeStrike => _counterPhase != CounterPhase.None && _isCurrentCounterChargeStrike;
+        public bool IsExecutingAnyCounter => _counterPhase != CounterPhase.None;
         public bool IsPerfectCounterStriking => _counterPhase == CounterPhase.Striking;
         public bool IsExecutingFlyingKick => _flyingKickPhase != FlyingKickPhase.None;
-        public bool IsInvincible => _isPerfectDodging || IsExecutingPerfectCounter;
+        public bool IsExecutingSkillE1 => _skillE1Phase != SkillE1Phase.None;
+        public bool IsInvincible => _isPerfectDodging || _isSecondDodging || IsExecutingAnyCounter;
         public bool IsInHitstun => _hitstunTimer > 0f || _isHeavyLaunched;
         public bool IsHeavyLaunched => _isHeavyLaunched;
         public float HitstunRemaining => _isHeavyLaunched ? Mathf.Max(0.1f, _heavyLaunchRecoveryTimer) : Mathf.Max(0f, _hitstunTimer);
@@ -413,12 +449,21 @@ namespace ActionDemo
                 return;
             }
 
-            // Perfect Counter execution (invincible rush + fast counter strike)
-            if (IsExecutingPerfectCounter)
+            // Perfect Counter / Charge Strike Launch execution (invincible rush + strike)
+            if (IsExecutingAnyCounter)
             {
                 UpdatePerfectCounter(dt);
                 UpdateStamina(dt, hasMoveInput);
                 UpdateStateEnum(hasMoveInput);
+                return;
+            }
+
+            // Skill E1 Leap-Slam execution
+            if (IsExecutingSkillE1)
+            {
+                UpdateSkillE1LeapSlam(dt);
+                UpdateStamina(dt, false);
+                UpdateStateEnum(false);
                 return;
             }
 
@@ -459,11 +504,19 @@ namespace ActionDemo
                 HandleLeftClick(desiredMoveDir);
             }
 
-            if (IsExecutingPerfectCounter)
+            if (IsExecutingAnyCounter)
             {
                 UpdatePerfectCounter(dt);
                 UpdateStamina(dt, hasMoveInput);
                 UpdateStateEnum(hasMoveInput);
+                return;
+            }
+
+            if (IsExecutingSkillE1)
+            {
+                UpdateSkillE1LeapSlam(dt);
+                UpdateStamina(dt, false);
+                UpdateStateEnum(false);
                 return;
             }
 
@@ -540,6 +593,10 @@ namespace ActionDemo
             {
                 _skillEPoseTimer = Mathf.Max(0f, _skillEPoseTimer - dt);
             }
+            if (_chargeStrikeWindowTimer > 0f && !_isSecondDodging)
+            {
+                _chargeStrikeWindowTimer = Mathf.Max(0f, _chargeStrikeWindowTimer - dt);
+            }
             if (_skillBoxDisplayTimer > 0f)
             {
                 _skillBoxDisplayTimer = Mathf.Max(0f, _skillBoxDisplayTimer - dt);
@@ -568,27 +625,21 @@ namespace ActionDemo
 
         public bool TryCastSkillE(Vector3 desiredMoveDir)
         {
-            if (_skillECooldownRemaining > 0f || IsInHitstun || IsPlunging)
+            if (_skillECooldownRemaining > 0f || IsInHitstun || IsPlunging || IsExecutingSkillE1)
             {
                 return false;
             }
 
-            // Cancel active normal attack or non-invincible dash so zero-windup Skill E fires immediately
             CancelNormalAttackAndResetCombo();
-            if (_isDashing && !_isPerfectDodging)
+            _flyingKickPhase = FlyingKickPhase.None;
+            if (_isDashing && !_isPerfectDodging && !_isSecondDodging)
             {
                 EndDashState();
             }
 
-            // Auto-face enemy if within 5.0m range so Skill E reliably cleaves toward enemy
             if (targetEnemy != null && GetSurfaceGapToEnemy() <= forceFaceMaxRange)
             {
-                Vector3 toEnemy = targetEnemy.transform.position - transform.position;
-                toEnemy.y = 0f;
-                if (toEnemy.sqrMagnitude > 0.0001f)
-                {
-                    transform.rotation = Quaternion.LookRotation(toEnemy.normalized, Vector3.up);
-                }
+                FaceEnemyImmediately();
             }
             else if (desiredMoveDir.sqrMagnitude > 0.001f)
             {
@@ -596,10 +647,50 @@ namespace ActionDemo
             }
 
             _skillECooldownRemaining = skillECooldown;
-            _skillEPoseTimer = skillEPoseDuration;
-
-            // Base cast energy + instant 70% opacity bright blue ground hitbox projection
+            _skillEPoseTimer = skillELeapDuration + skillEPoseDuration;
             AddUltimateEnergy(skillECastEnergyGain);
+
+            _skillE1Phase = SkillE1Phase.Leaping;
+            _skillE1Timer = 0f;
+            _skillE1StartPos = transform.position;
+            _planarVelocity = Vector3.zero;
+            return true;
+        }
+
+        private void UpdateSkillE1LeapSlam(float dt)
+        {
+            _skillE1Timer += dt;
+
+            if (_skillE1Phase == SkillE1Phase.Leaping)
+            {
+                float t = skillELeapDuration > 0.001f ? Mathf.Clamp01(_skillE1Timer / skillELeapDuration) : 1f;
+                float desiredY = _skillE1StartPos.y + Mathf.Sin(t * Mathf.PI) * skillELeapHeight;
+                float deltaY = desiredY - transform.position.y;
+                Vector3 fwdStep = ConstrainHorizontalDeltaAgainstEnemy(transform.position, transform.forward * (3.5f * dt), true, false);
+                _cc.Move(fwdStep + Vector3.up * deltaY);
+
+                if (_skillE1Timer >= skillELeapDuration)
+                {
+                    ExecuteSkillE1SlamImpact();
+                }
+            }
+            else if (_skillE1Phase == SkillE1Phase.Slamming)
+            {
+                float dropY = transform.position.y > 0.02f ? -transform.position.y : groundedStickVelocity * dt;
+                _cc.Move(Vector3.up * dropY);
+
+                if (_skillE1Timer >= 0.14f)
+                {
+                    _skillE1Phase = SkillE1Phase.None;
+                    _skillE1Timer = 0f;
+                }
+            }
+        }
+
+        private void ExecuteSkillE1SlamImpact()
+        {
+            _skillE1Phase = SkillE1Phase.Slamming;
+            _skillE1Timer = 0f;
 
             if (_skillGroundProjector != null)
             {
@@ -614,7 +705,7 @@ namespace ActionDemo
                 _skillBoxDisplayTimer = 0.24f;
             }
 
-            // Instant zero-windup hit check against enemy
+            bool triggeredAirSlam = false;
             if (targetEnemy != null)
             {
                 bool hit = GroundHitboxProjector.CuboidOverlapsVerticalCylinder(
@@ -623,31 +714,78 @@ namespace ActionDemo
                     attackBoxForwardOffset,
                     skillEBoxWidth,
                     skillEBoxLength,
-                    Mathf.Max(0f, transform.position.y - 0.1f),
-                    skillEBoxHeight,
+                    0f,
+                    skillEBoxHeight + (targetEnemy.IsAirborne ? 1.8f : 0f),
                     targetEnemy.transform.position,
                     targetEnemy.bodyRadius,
-                    targetEnemy.bodyHeight);
+                    targetEnemy.bodyHeight + (targetEnemy.IsAirborne ? 1.8f : 0f));
 
                 if (hit)
                 {
-                    targetEnemy.ReceivePlayerAttack(transform.position, skillEDamage, skillEToughnessBreak, true);
+                    if (targetEnemy.IsAirborne)
+                    {
+                        triggeredAirSlam = true;
+                        targetEnemy.SlamToGroundFromAirborne(
+                            transform.position,
+                            skillEDamage + skillEAirSlamBonusDamage,
+                            skillEToughnessBreak + skillEAirSlamBonusToughness);
+                    }
+                    else
+                    {
+                        targetEnemy.ReceivePlayerAttack(transform.position, skillEDamage, skillEToughnessBreak, true);
+                    }
                     AddUltimateEnergy(skillEHitEnergyGain);
                 }
             }
 
-            OnSkillECast?.Invoke();
-            return true;
+            OnSkillECast?.Invoke(triggeredAirSlam);
         }
 
-        private void StartPerfectCounter()
+        private void StartSecondStageDodge(Vector3 desiredMoveDir)
         {
-            // Transition atomically from _isPerfectDodging -> _counterPhase = Rushing so IsInvincible never drops!
+            _isPerfectDodging = false;
+            _isSecondDodging = true;
+            _isDashing = true;
+            _dashTimer = 0f;
+            _activeDashDuration = secondDodgeDuration;
+            _currentDashDistance = secondDodgeDistance;
+            _chargeStrikeWindowTimer = chargeStrikeWindowDuration;
+            _trackingEnhanced1Hold = false;
+            _earnedEnhanced1FromHold = false;
+
+            if (desiredMoveDir.sqrMagnitude > 0.001f)
+            {
+                _isBackwardDash = false;
+                _dashDirection = desiredMoveDir.normalized;
+                transform.rotation = Quaternion.LookRotation(_dashDirection, Vector3.up);
+            }
+            else if (targetEnemy != null)
+            {
+                _isBackwardDash = true;
+                Vector3 away = transform.position - targetEnemy.transform.position;
+                away.y = 0f;
+                _dashDirection = away.sqrMagnitude > 0.001f ? away.normalized : -transform.forward;
+                transform.rotation = Quaternion.LookRotation(-_dashDirection, Vector3.up);
+            }
+            else
+            {
+                _isBackwardDash = true;
+                _dashDirection = -transform.forward;
+            }
+
+            OnSecondDodgeTriggered?.Invoke();
+        }
+
+        private void StartPerfectCounter(bool isChargeStrikeLaunch = false)
+        {
             _counterPhase = CounterPhase.Rushing;
             _counterPhaseTimer = 0f;
+            _isCurrentCounterChargeStrike = isChargeStrikeLaunch;
 
             _isDashing = false;
             _isPerfectDodging = false;
+            _isSecondDodging = false;
+            _chargeStrikeWindowTimer = 0f;
             _lastDashEndTime = Time.time;
             _trackingEnhanced1Hold = false;
             _earnedEnhanced1FromHold = false;
@@ -655,7 +793,6 @@ namespace ActionDemo
 
             FaceEnemyImmediately();
 
-            // If already right in front of the enemy (<= 0.16m gap), execute the fast counter slash immediately
             if (GetSurfaceGapToEnemy() <= snapLockedGap + 0.06f)
             {
                 BeginPerfectCounterStrike();
@@ -681,11 +818,14 @@ namespace ActionDemo
                     }
                 }
 
-                Vector3 moveDelta = rushDir * (perfectCounterRushSpeed * dt);
+                float rushSpeed = _isCurrentCounterChargeStrike ? chargeStrikeRushSpeed : perfectCounterRushSpeed;
+                float maxRush = _isCurrentCounterChargeStrike ? chargeStrikeMaxRushTime : perfectCounterMaxRushTime;
+
+                Vector3 moveDelta = rushDir * (rushSpeed * dt);
                 moveDelta = ConstrainHorizontalDeltaAgainstEnemy(transform.position, moveDelta, true, false);
                 _cc.Move(moveDelta + Vector3.up * (groundedStickVelocity * dt));
 
-                if (GetSurfaceGapToEnemy() <= snapLockedGap + 0.05f || _counterPhaseTimer >= perfectCounterMaxRushTime)
+                if (GetSurfaceGapToEnemy() <= snapLockedGap + 0.05f || _counterPhaseTimer >= maxRush)
                 {
                     BeginPerfectCounterStrike();
                 }
@@ -695,7 +835,8 @@ namespace ActionDemo
                 _planarVelocity = Vector3.zero;
                 _cc.Move(Vector3.up * (groundedStickVelocity * dt));
 
-                if (_counterPhaseTimer >= perfectCounterStrikeDuration)
+                float strikeDur = _isCurrentCounterChargeStrike ? chargeStrikeAttackDuration : perfectCounterStrikeDuration;
+                if (_counterPhaseTimer >= strikeDur)
                 {
                     if (_attackGroundProjector != null)
                     {
@@ -703,6 +844,7 @@ namespace ActionDemo
                     }
                     _counterPhase = CounterPhase.None;
                     _counterPhaseTimer = 0f;
+                    _isCurrentCounterChargeStrike = false;
                 }
             }
         }
@@ -715,42 +857,59 @@ namespace ActionDemo
 
             FaceEnemyImmediately();
 
-            // Show 70% opacity bright blue ground hitbox projection for Perfect Counter
+            float boxW = _isCurrentCounterChargeStrike ? chargeStrikeBoxWidth : perfectCounterBoxWidth;
+            float boxL = _isCurrentCounterChargeStrike ? chargeStrikeBoxLength : perfectCounterBoxLength;
+
             if (_attackGroundProjector != null)
             {
                 _attackGroundProjector.Show(
                     transform.position,
                     transform.forward,
                     attackBoxForwardOffset,
-                    perfectCounterBoxWidth,
-                    perfectCounterBoxLength,
+                    boxW,
+                    boxL,
                     BlueHitboxGroundColor,
                     0.017f);
             }
 
-            // Single high-damage, high-toughness-break hit check
             if (targetEnemy != null)
             {
                 bool hit = GroundHitboxProjector.CuboidOverlapsVerticalCylinder(
                     transform.position,
                     transform.forward,
                     attackBoxForwardOffset,
-                    perfectCounterBoxWidth,
-                    perfectCounterBoxLength,
+                    boxW,
+                    boxL,
                     transform.position.y,
-                    attackHandHeight + 0.15f,
+                    attackHandHeight + 0.25f,
                     targetEnemy.transform.position,
                     targetEnemy.bodyRadius,
                     targetEnemy.bodyHeight);
 
                 if (hit)
                 {
-                    targetEnemy.ReceivePlayerAttack(transform.position, perfectCounterDamage, perfectCounterToughnessBreak, true);
-                    AddUltimateEnergy(perfectCounterEnergyGain);
+                    if (_isCurrentCounterChargeStrike)
+                    {
+                        targetEnemy.ReceivePlayerAttack(transform.position, chargeStrikeDamage, chargeStrikeToughnessBreak, true);
+                        targetEnemy.LaunchAirborne(chargeStrikeLaunchAirborneDuration);
+                        AddUltimateEnergy(chargeStrikeEnergyGain);
+                    }
+                    else
+                    {
+                        targetEnemy.ReceivePlayerAttack(transform.position, perfectCounterDamage, perfectCounterToughnessBreak, true);
+                        AddUltimateEnergy(perfectCounterEnergyGain);
+                    }
                 }
             }
 
-            OnPerfectCounterStrike?.Invoke();
+            if (_isCurrentCounterChargeStrike)
+            {
+                OnChargeStrikeUppercut?.Invoke();
+            }
+            else
+            {
+                OnPerfectCounterStrike?.Invoke();
+            }
         }
 
         private void StartSprintFlyingKick(Vector3 desiredMoveDir)
@@ -1097,10 +1256,17 @@ namespace ActionDemo
 
         private void HandleLeftClick(Vector3 desiredMoveDir)
         {
-            // Requirement 2: Clicking LMB during Perfect Dodge immediately cancels Perfect Dodge and launches Perfect Counter!
+            // Branch 1 (R-L): Clicking LMB during Perfect Dodge -> regular Perfect Counter
             if (_isPerfectDodging)
             {
-                StartPerfectCounter();
+                StartPerfectCounter(isChargeStrikeLaunch: false);
+                return;
+            }
+
+            // Branch 2 (R-R-L): Clicking LMB during Second-Stage Dodge or its Charge Strike window -> Uppercut Launch!
+            if (_isSecondDodging || _chargeStrikeWindowTimer > 0f)
+            {
+                StartPerfectCounter(isChargeStrikeLaunch: true);
                 return;
             }
 
@@ -1728,6 +1894,13 @@ namespace ActionDemo
 
             if (Input.GetMouseButtonDown(1))
             {
+                // Branch 2 (R-R): Pressing RMB again during 1.0s Perfect Dodge triggers Second-Stage Dodge (far pull-back)!
+                if (_isPerfectDodging && _dashTimer >= 0.05f)
+                {
+                    StartSecondStageDodge(desiredMoveDir);
+                    return;
+                }
+
                 if (_isNormalAttacking || _comboStage > 0)
                 {
                     CancelNormalAttackAndResetCombo();
@@ -1825,6 +1998,7 @@ namespace ActionDemo
             {
                 _isDashing = false;
                 _isPerfectDodging = false;
+                _isSecondDodging = false;
                 _lastDashEndTime = Time.time;
             }
         }
@@ -1992,9 +2166,17 @@ namespace ActionDemo
             {
                 CurrentState = _isHeavyLaunched ? CharacterActionState.KnockedAirborne : CharacterActionState.Hitstun;
             }
+            else if (IsExecutingChargeStrike)
+            {
+                CurrentState = CharacterActionState.ChargeStrikeLaunch;
+            }
             else if (IsExecutingPerfectCounter)
             {
                 CurrentState = CharacterActionState.PerfectCounter;
+            }
+            else if (IsExecutingSkillE1)
+            {
+                CurrentState = CharacterActionState.SkillECast;
             }
             else if (IsExecutingFlyingKick)
             {
@@ -2006,7 +2188,9 @@ namespace ActionDemo
             }
             else if (_isDashing)
             {
-                if (_isPerfectDodging)
+                if (_isSecondDodging)
+                    CurrentState = CharacterActionState.SecondStageDodge;
+                else if (_isPerfectDodging)
                     CurrentState = CharacterActionState.PerfectDodge;
                 else
                     CurrentState = _isBackwardDash ? CharacterActionState.DashBackward : CharacterActionState.DashForward;

@@ -59,6 +59,7 @@ namespace ActionDemo
                 controller.OnPlayerHit += HandlePlayerHit;
                 controller.OnPerfectDodgeTriggered += HandlePerfectDodgeTriggered;
                 controller.OnPerfectCounterStrike += HandlePerfectCounterStrike;
+                controller.OnChargeStrikeUppercut += HandleChargeStrikeUppercut;
                 controller.OnFlyingKickStrike += HandleFlyingKickStrike;
                 controller.OnSkillECast += HandleSkillECast;
             }
@@ -74,6 +75,7 @@ namespace ActionDemo
                 controller.OnPlayerHit -= HandlePlayerHit;
                 controller.OnPerfectDodgeTriggered -= HandlePerfectDodgeTriggered;
                 controller.OnPerfectCounterStrike -= HandlePerfectCounterStrike;
+                controller.OnChargeStrikeUppercut -= HandleChargeStrikeUppercut;
                 controller.OnFlyingKickStrike -= HandleFlyingKickStrike;
                 controller.OnSkillECast -= HandleSkillECast;
             }
@@ -176,7 +178,9 @@ namespace ActionDemo
             bool showDashTrails = state == CharacterActionState.DashForward
                                   || state == CharacterActionState.DashBackward
                                   || state == CharacterActionState.PerfectDodge
+                                  || state == CharacterActionState.SecondStageDodge
                                   || state == CharacterActionState.PerfectCounter
+                                  || state == CharacterActionState.ChargeStrikeLaunch
                                   || state == CharacterActionState.SprintFlyingKick
                                   || state == CharacterActionState.SkillECast
                                   || state == CharacterActionState.PlungeAttack
@@ -360,6 +364,41 @@ namespace ActionDemo
                     leftLegAngle = 38f;
                     rightLegAngle = -26f;
                     scarfPitch = -42f;
+                    break;
+
+                case CharacterActionState.SecondStageDodge:
+                    targetBodyPitch = controller.IsBackwardDash ? -36f : 38f;
+                    bobOffset = -0.06f;
+                    targetLeftArmRot = Quaternion.Euler(-60f, 0f, 22f);
+                    targetRightArmRot = Quaternion.Euler(-60f, 0f, -22f);
+                    leftLegAngle = 44f;
+                    rightLegAngle = -38f;
+                    scarfPitch = -35f;
+                    break;
+
+                case CharacterActionState.ChargeStrikeLaunch:
+                    if (controller.IsPerfectCounterStriking)
+                    {
+                        targetBodyPitch = -24f;
+                        targetBodyYaw = 34f;
+                        bobOffset = 0.34f;
+                        targetLeftArmRot = Quaternion.Euler(42f, 0f, 24f);
+                        targetRightArmRot = Quaternion.Euler(-164f, -18f, -12f);
+                        leftLegAngle = -22f;
+                        rightLegAngle = 34f;
+                        scarfPitch = 42f;
+                        isAttackSwingEmitting = true;
+                    }
+                    else
+                    {
+                        targetBodyPitch = 46f;
+                        bobOffset = -0.18f;
+                        targetLeftArmRot = Quaternion.Euler(72f, 0f, 16f);
+                        targetRightArmRot = Quaternion.Euler(72f, 0f, -16f);
+                        leftLegAngle = -54f;
+                        rightLegAngle = 56f;
+                        scarfPitch = 88f;
+                    }
                     break;
 
                 case CharacterActionState.PerfectCounter:
@@ -832,9 +871,46 @@ namespace ActionDemo
             Destroy(ghostMat);
         }
 
-        private void HandleSkillECast()
+        private void HandleChargeStrikeUppercut()
         {
-            StartCoroutine(SpawnSkillEBurstRoutine());
+            Transform root = controller != null ? controller.transform : transform;
+            StartCoroutine(SpawnUppercutArcRoutine(root.position + root.forward * 0.9f, root.forward));
+        }
+
+        private IEnumerator SpawnUppercutArcRoutine(Vector3 basePos, Vector3 forward)
+        {
+            GameObject blade = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            blade.name = "VFX_UppercutLaunchArc";
+            Destroy(blade.GetComponent<Collider>());
+
+            Material mat = CreateUnlitVfxMaterial(new Color(0.98f, 0.38f, 1.00f, 0.94f));
+            blade.GetComponent<MeshRenderer>().sharedMaterial = mat;
+
+            const float duration = 0.26f;
+            float elapsed = 0f;
+            while (elapsed < duration)
+            {
+                elapsed += Time.deltaTime;
+                float t = Mathf.Clamp01(elapsed / duration);
+                float eased = 1f - Mathf.Pow(1f - t, 3f);
+
+                blade.transform.position = basePos + Vector3.up * Mathf.Lerp(0.35f, 2.45f, eased) + forward * (eased * 0.45f);
+                blade.transform.rotation = Quaternion.LookRotation(forward, Vector3.up) * Quaternion.Euler(Mathf.Lerp(-18f, -68f, eased), 0f, 14f);
+                blade.transform.localScale = new Vector3(0.18f, Mathf.Lerp(0.7f, 2.3f, eased), 0.72f * (1f - t * 0.4f));
+
+                Color c = mat.color;
+                c.a = 0.94f * (1f - t);
+                mat.color = c;
+                yield return null;
+            }
+
+            Destroy(blade);
+            Destroy(mat);
+        }
+
+        private void HandleSkillECast(bool triggeredAirSlam)
+        {
+            StartCoroutine(SpawnSkillEBurstRoutine(triggeredAirSlam));
         }
 
         private IEnumerator SpawnCounterCrossSlashRoutine()
@@ -882,20 +958,23 @@ namespace ActionDemo
             Destroy(mat);
         }
 
-        private IEnumerator SpawnSkillEBurstRoutine()
+        private IEnumerator SpawnSkillEBurstRoutine(bool triggeredAirSlam)
         {
             Transform root = controller != null ? controller.transform : transform;
-            Vector3 center = root.position + Vector3.up * 0.98f + root.forward * 1.55f;
+            Vector3 center = root.position + Vector3.up * 0.08f + root.forward * 1.45f;
             Vector3 fwd = root.forward;
 
             GameObject wave = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             wave.name = "VFX_SkillEBurst";
             Destroy(wave.GetComponent<Collider>());
 
-            Material mat = CreateUnlitVfxMaterial(new Color(0.98f, 0.24f, 0.36f, 0.88f));
+            Color baseCol = triggeredAirSlam
+                ? new Color(1.00f, 0.76f, 0.22f, 0.95f)
+                : new Color(0.98f, 0.24f, 0.36f, 0.88f);
+            Material mat = CreateUnlitVfxMaterial(baseCol);
             wave.GetComponent<MeshRenderer>().sharedMaterial = mat;
 
-            const float duration = 0.24f;
+            const float duration = 0.28f;
             float elapsed = 0f;
             while (elapsed < duration)
             {
@@ -903,13 +982,14 @@ namespace ActionDemo
                 float t = Mathf.Clamp01(elapsed / duration);
                 float eased = 1f - Mathf.Pow(1f - t, 3f);
 
-                float width = Mathf.Lerp(1.1f, 3.3f, eased);
-                wave.transform.position = center + fwd * (eased * 0.6f);
+                float endWidth = triggeredAirSlam ? 4.8f : 3.3f;
+                float width = Mathf.Lerp(1.0f, endWidth, eased);
+                wave.transform.position = center + fwd * (eased * 0.45f);
                 wave.transform.rotation = Quaternion.LookRotation(fwd, Vector3.up);
-                wave.transform.localScale = new Vector3(width, 0.03f * (1f - t * 0.5f), width * 0.85f);
+                wave.transform.localScale = new Vector3(width, 0.035f * (1f - t * 0.5f), width * 0.9f);
 
                 Color c = mat.color;
-                c.a = 0.88f * (1f - t);
+                c.a = baseCol.a * (1f - t);
                 mat.color = c;
                 yield return null;
             }
