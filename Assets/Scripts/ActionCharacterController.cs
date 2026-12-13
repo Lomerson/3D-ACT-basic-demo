@@ -16,6 +16,7 @@ namespace ActionDemo
         DashBackward,
         PerfectDodge,
         PerfectCounter,
+        SprintFlyingKick,
         SkillECast,
         PlungeAttack,
         NormalAttack,
@@ -92,6 +93,18 @@ namespace ActionDemo
         public float perfectCounterDamage = 380f;
         public float perfectCounterToughnessBreak = 160f;
         public float perfectCounterEnergyGain = 26f;
+
+        [Header("Shallow Dragon (Enhanced 1) Sprint Flying Kick (10m Auto-Target)")]
+        public float flyingKickAutoTargetRange = 10.0f;
+        public float flyingKickRushSpeed = 36.0f;
+        public float flyingKickEnemyMaxRushTime = 0.28f;
+        public float flyingKickFreeRushTime = 0.16f;
+        public float flyingKickStrikeDuration = 0.18f;
+        public float flyingKickBoxWidth = 2.00f;
+        public float flyingKickBoxLength = 2.20f;
+        public float flyingKickDamage = 260f;
+        public float flyingKickToughnessBreak = 100f;
+        public float flyingKickEnergyGain = 20f;
 
         [Header("5-Stage Normal Attack, Step & Hitbox")]
         public int maxComboStages = 5;
@@ -189,6 +202,13 @@ namespace ActionDemo
         private CounterPhase _counterPhase = CounterPhase.None;
         private float _counterPhaseTimer;
 
+        // Shallow Dragon Sprint Flying Kick state
+        private enum FlyingKickPhase { None, Rushing, Striking }
+        private FlyingKickPhase _flyingKickPhase = FlyingKickPhase.None;
+        private float _flyingKickTimer;
+        private bool _flyingKickTrackingEnemy;
+        private Vector3 _flyingKickDir;
+
         // Plunge attack state
         private enum PlungePhase { None, Windup, Diving, Recovery }
         private PlungePhase _plungePhase = PlungePhase.None;
@@ -228,6 +248,7 @@ namespace ActionDemo
         public event Action<int> OnNormalAttackSwing;
         public event Action OnPerfectDodgeTriggered;
         public event Action OnPerfectCounterStrike;
+        public event Action OnFlyingKickStrike;
         public event Action OnSkillECast;
         public event Action OnUltimateQActivated;
         public event Action OnPlayerHit;
@@ -246,6 +267,7 @@ namespace ActionDemo
         public bool IsPerfectDodging => _isPerfectDodging;
         public bool IsExecutingPerfectCounter => _counterPhase != CounterPhase.None;
         public bool IsPerfectCounterStriking => _counterPhase == CounterPhase.Striking;
+        public bool IsExecutingFlyingKick => _flyingKickPhase != FlyingKickPhase.None;
         public bool IsInvincible => _isPerfectDodging || IsExecutingPerfectCounter;
         public bool IsInHitstun => _hitstunTimer > 0f;
         public float HitstunRemaining => Mathf.Max(0f, _hitstunTimer);
@@ -393,6 +415,15 @@ namespace ActionDemo
                 return;
             }
 
+            // Shallow Dragon Sprint Flying Kick execution
+            if (IsExecutingFlyingKick)
+            {
+                UpdateSprintFlyingKick(dt);
+                UpdateStamina(dt, false);
+                UpdateStateEnum(false);
+                return;
+            }
+
             // Plunge attack overrides regular locomotion/jump/dash/combo while active
             if (IsPlunging)
             {
@@ -426,6 +457,14 @@ namespace ActionDemo
                 UpdatePerfectCounter(dt);
                 UpdateStamina(dt, hasMoveInput);
                 UpdateStateEnum(hasMoveInput);
+                return;
+            }
+
+            if (IsExecutingFlyingKick)
+            {
+                UpdateSprintFlyingKick(dt);
+                UpdateStamina(dt, false);
+                UpdateStateEnum(false);
                 return;
             }
 
@@ -707,6 +746,138 @@ namespace ActionDemo
             OnPerfectCounterStrike?.Invoke();
         }
 
+        private void StartSprintFlyingKick(Vector3 desiredMoveDir)
+        {
+            CancelNormalAttackAndResetCombo();
+            if (_isDashing)
+            {
+                EndDashState();
+            }
+            _trackingEnhanced1Hold = false;
+            _earnedEnhanced1FromHold = false;
+
+            _flyingKickPhase = FlyingKickPhase.Rushing;
+            _flyingKickTimer = 0f;
+
+            // 10m auto-target range: lock onto enemy if within 10m, else kick along current move direction
+            if (targetEnemy != null && GetSurfaceGapToEnemy() <= flyingKickAutoTargetRange)
+            {
+                _flyingKickTrackingEnemy = true;
+                FaceEnemyImmediately();
+                _flyingKickDir = transform.forward;
+            }
+            else
+            {
+                _flyingKickTrackingEnemy = false;
+                Vector3 dir = desiredMoveDir.sqrMagnitude > 0.001f ? desiredMoveDir.normalized : transform.forward;
+                dir.y = 0f;
+                _flyingKickDir = dir.sqrMagnitude > 0.001f ? dir.normalized : Vector3.forward;
+                transform.rotation = Quaternion.LookRotation(_flyingKickDir, Vector3.up);
+            }
+
+            if (_flyingKickTrackingEnemy && GetSurfaceGapToEnemy() <= snapLockedGap + 0.08f)
+            {
+                BeginFlyingKickStrike();
+            }
+        }
+
+        private void UpdateSprintFlyingKick(float dt)
+        {
+            _flyingKickTimer += dt;
+
+            if (_flyingKickPhase == FlyingKickPhase.Rushing)
+            {
+                if (_flyingKickTrackingEnemy && targetEnemy != null)
+                {
+                    FaceEnemyImmediately();
+                    Vector3 toEnemy = targetEnemy.transform.position - transform.position;
+                    toEnemy.y = 0f;
+                    if (toEnemy.sqrMagnitude > 0.0001f)
+                    {
+                        _flyingKickDir = toEnemy.normalized;
+                    }
+                }
+
+                float rushSpeed = _flyingKickTrackingEnemy ? flyingKickRushSpeed : flyingKickRushSpeed * 0.65f;
+                Vector3 moveDelta = _flyingKickDir * (rushSpeed * dt);
+                moveDelta = ConstrainHorizontalDeltaAgainstEnemy(transform.position, moveDelta, true, false);
+                _cc.Move(moveDelta + Vector3.up * (groundedStickVelocity * dt));
+
+                float maxRush = _flyingKickTrackingEnemy ? flyingKickEnemyMaxRushTime : flyingKickFreeRushTime;
+                bool reachedEnemy = _flyingKickTrackingEnemy && GetSurfaceGapToEnemy() <= snapLockedGap + 0.08f;
+
+                if (reachedEnemy || _flyingKickTimer >= maxRush)
+                {
+                    BeginFlyingKickStrike();
+                }
+            }
+            else if (_flyingKickPhase == FlyingKickPhase.Striking)
+            {
+                _planarVelocity = Vector3.zero;
+                _cc.Move(Vector3.up * (groundedStickVelocity * dt));
+
+                if (_flyingKickTimer >= flyingKickStrikeDuration)
+                {
+                    if (_attackGroundProjector != null)
+                    {
+                        _attackGroundProjector.Hide();
+                    }
+                    _flyingKickPhase = FlyingKickPhase.None;
+                    _flyingKickTimer = 0f;
+                    _isFastRunning = false;
+                    // Naturally exit Shallow Dragon (Enhanced 1) upon finishing the flying kick
+                    ExitEnhanced1();
+                }
+            }
+        }
+
+        private void BeginFlyingKickStrike()
+        {
+            _flyingKickPhase = FlyingKickPhase.Striking;
+            _flyingKickTimer = 0f;
+            _planarVelocity = Vector3.zero;
+
+            if (_flyingKickTrackingEnemy)
+            {
+                FaceEnemyImmediately();
+            }
+
+            if (_attackGroundProjector != null)
+            {
+                _attackGroundProjector.Show(
+                    transform.position,
+                    transform.forward,
+                    attackBoxForwardOffset,
+                    flyingKickBoxWidth,
+                    flyingKickBoxLength,
+                    BlueHitboxGroundColor,
+                    0.017f);
+            }
+
+            if (targetEnemy != null)
+            {
+                bool hit = GroundHitboxProjector.CuboidOverlapsVerticalCylinder(
+                    transform.position,
+                    transform.forward,
+                    attackBoxForwardOffset,
+                    flyingKickBoxWidth,
+                    flyingKickBoxLength,
+                    transform.position.y,
+                    attackHandHeight,
+                    targetEnemy.transform.position,
+                    targetEnemy.bodyRadius,
+                    targetEnemy.bodyHeight);
+
+                if (hit)
+                {
+                    targetEnemy.ReceivePlayerAttack(transform.position, flyingKickDamage, flyingKickToughnessBreak, true);
+                    AddUltimateEnergy(flyingKickEnergyGain);
+                }
+            }
+
+            OnFlyingKickStrike?.Invoke();
+        }
+
         private void FaceEnemyImmediately()
         {
             if (targetEnemy == null) return;
@@ -940,9 +1111,17 @@ namespace ActionDemo
                 return;
             }
 
-            // Grounded Left Click: exit Enhanced Mode 1 if active, and perform grounded normal attack
+            // Grounded Left Click:
+            // In Shallow Dragon (Enhanced 1): if sprinting/moving with ASDW -> launch Sprint Flying Kick (10m auto-target),
+            // which naturally exits Enhanced 1 on finish; if stationary -> exit Enhanced 1 and start normal attack 1.
             if (_isEnhanced1)
             {
+                bool isSprintingMoving = desiredMoveDir.sqrMagnitude > 0.001f || _planarVelocity.sqrMagnitude > 1.0f;
+                if (isSprintingMoving && !_isDashing)
+                {
+                    StartSprintFlyingKick(desiredMoveDir);
+                    return;
+                }
                 ExitEnhanced1();
             }
 
@@ -1256,6 +1435,8 @@ namespace ActionDemo
             }
 
             _plungePhase = PlungePhase.None;
+            _flyingKickPhase = FlyingKickPhase.None;
+            if (_attackGroundProjector != null) _attackGroundProjector.Hide();
             _exitEnhancedAfterPlunge = false;
             _isFastRunning = false;
             _trackingEnhanced1Hold = false;
@@ -1738,6 +1919,10 @@ namespace ActionDemo
             else if (IsExecutingPerfectCounter)
             {
                 CurrentState = CharacterActionState.PerfectCounter;
+            }
+            else if (IsExecutingFlyingKick)
+            {
+                CurrentState = CharacterActionState.SprintFlyingKick;
             }
             else if (IsPlunging)
             {

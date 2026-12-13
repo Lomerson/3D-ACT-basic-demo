@@ -26,12 +26,16 @@ namespace ActionDemo
         private float _doubleJumpSpinRemaining;
         private Vector3 _baseRootLocalPos;
         private float _perfectDodgeGhostTimer;
+        private float _shallowDragonGhostTimer;
         private float _hitFlashTimer;
 
         // Runtime-ensured attack visuals attached to RightArm hand tip
         private TrailRenderer _attackHandTrail;
         private GameObject _stage5ChargeOrb;
         private Material _chargeOrbMat;
+        private MeshRenderer _visorRenderer;
+        private Material _visorRuntimeMat;
+        private bool _lastTrailWasShallowDragon;
 
         private void Awake()
         {
@@ -55,6 +59,7 @@ namespace ActionDemo
                 controller.OnPlayerHit += HandlePlayerHit;
                 controller.OnPerfectDodgeTriggered += HandlePerfectDodgeTriggered;
                 controller.OnPerfectCounterStrike += HandlePerfectCounterStrike;
+                controller.OnFlyingKickStrike += HandleFlyingKickStrike;
                 controller.OnSkillECast += HandleSkillECast;
             }
         }
@@ -69,6 +74,7 @@ namespace ActionDemo
                 controller.OnPlayerHit -= HandlePlayerHit;
                 controller.OnPerfectDodgeTriggered -= HandlePerfectDodgeTriggered;
                 controller.OnPerfectCounterStrike -= HandlePerfectCounterStrike;
+                controller.OnFlyingKickStrike -= HandleFlyingKickStrike;
                 controller.OnSkillECast -= HandleSkillECast;
             }
         }
@@ -87,8 +93,22 @@ namespace ActionDemo
             }
 
             EnsureAttackHandVisuals();
+            EnsureVisorRuntimeMaterial();
             UpdateCapeBadgeVisibility();
             SetTrailsEmitting(false);
+        }
+
+        private void EnsureVisorRuntimeMaterial()
+        {
+            if (head == null || _visorRuntimeMat != null) return;
+            Transform visorTf = head.Find("FrontVisor");
+            if (visorTf == null) return;
+            _visorRenderer = visorTf.GetComponent<MeshRenderer>();
+            if (_visorRenderer != null)
+            {
+                _visorRuntimeMat = CharacterVisualBuilder.CreateRuntimeMaterial(new Color(0.20f, 0.82f, 0.98f), 0.4f, 0.8f, true);
+                _visorRenderer.sharedMaterial = _visorRuntimeMat;
+            }
         }
 
         private void EnsureAttackHandVisuals()
@@ -151,11 +171,13 @@ namespace ActionDemo
             CharacterActionState state = controller.CurrentState;
 
             UpdateCapeBadgeVisibility();
+            UpdateShallowDragonVisualTier(dt, state);
 
             bool showDashTrails = state == CharacterActionState.DashForward
                                   || state == CharacterActionState.DashBackward
                                   || state == CharacterActionState.PerfectDodge
                                   || state == CharacterActionState.PerfectCounter
+                                  || state == CharacterActionState.SprintFlyingKick
                                   || state == CharacterActionState.SkillECast
                                   || state == CharacterActionState.PlungeAttack
                                   || state == CharacterActionState.EnhancedRun;
@@ -354,6 +376,18 @@ namespace ActionDemo
                         rightLegAngle = 52f;
                         scarfPitch = 86f;
                     }
+                    break;
+
+                case CharacterActionState.SprintFlyingKick:
+                    // Dynamic forward-lunging flying kick pose (right leg extended forward, left tucked)
+                    targetBodyPitch = -14f;
+                    targetBodyYaw = -16f;
+                    bobOffset = 0.24f;
+                    targetLeftArmRot = Quaternion.Euler(46f, 0f, 22f);
+                    targetRightArmRot = Quaternion.Euler(-48f, -18f, -18f);
+                    leftLegAngle = 48f;
+                    rightLegAngle = -84f;
+                    scarfPitch = 82f;
                     break;
 
                 case CharacterActionState.SkillECast:
@@ -680,6 +714,112 @@ namespace ActionDemo
         private void HandlePerfectCounterStrike()
         {
             StartCoroutine(SpawnCounterCrossSlashRoutine());
+        }
+
+        private void HandleFlyingKickStrike()
+        {
+            Transform root = controller != null ? controller.transform : transform;
+            Vector3 impactPos = root.position + Vector3.up * 0.95f + root.forward * 0.95f;
+            StartCoroutine(SpawnExpandingDiscRoutine(
+                impactPos,
+                0.28f,
+                2.05f,
+                0.22f,
+                new Color(0.95f, 0.36f, 0.96f, 0.88f)));
+        }
+
+        private void UpdateShallowDragonVisualTier(float dt, CharacterActionState state)
+        {
+            bool isShallow = controller != null && controller.IsEnhanced1;
+
+            // Brighten visor/eye glow to pink-purple in Shallow Dragon (Enhanced 1), cyan in normal state
+            if (_visorRuntimeMat != null)
+            {
+                Color targetCol = isShallow ? new Color(0.96f, 0.38f, 1.00f, 1f) : new Color(0.20f, 0.82f, 0.98f, 1f);
+                _visorRuntimeMat.color = targetCol;
+                _visorRuntimeMat.SetColor("_EmissionColor", targetCol * (isShallow ? 2.6f : 0.85f));
+            }
+
+            // Switch dash/sprint trail gradient to pink-purple during Shallow Dragon
+            if (dashTrails != null && _lastTrailWasShallowDragon != isShallow)
+            {
+                _lastTrailWasShallowDragon = isShallow;
+                Gradient grad = new Gradient();
+                if (isShallow)
+                {
+                    grad.SetKeys(
+                        new[]
+                        {
+                            new GradientColorKey(new Color(1.00f, 0.42f, 0.96f), 0f),
+                            new GradientColorKey(new Color(0.58f, 0.16f, 0.95f), 1f)
+                        },
+                        new[]
+                        {
+                            new GradientAlphaKey(0.90f, 0f),
+                            new GradientAlphaKey(0.0f, 1f)
+                        });
+                }
+                else
+                {
+                    grad.SetKeys(
+                        new[]
+                        {
+                            new GradientColorKey(new Color(1f, 0.25f, 0.35f), 0f),
+                            new GradientColorKey(new Color(0.85f, 0.1f, 0.25f), 1f)
+                        },
+                        new[]
+                        {
+                            new GradientAlphaKey(0.85f, 0f),
+                            new GradientAlphaKey(0.0f, 1f)
+                        });
+                }
+
+                for (int i = 0; i < dashTrails.Length; i++)
+                {
+                    if (dashTrails[i] != null) dashTrails[i].colorGradient = grad;
+                }
+            }
+
+            // Spawn subtle pink-purple speed afterimages during Shallow Dragon sprint / flying kick
+            if (isShallow && (state == CharacterActionState.EnhancedRun || state == CharacterActionState.SprintFlyingKick || state == CharacterActionState.DashForward))
+            {
+                _shallowDragonGhostTimer -= dt;
+                if (_shallowDragonGhostTimer <= 0f)
+                {
+                    _shallowDragonGhostTimer = 0.14f;
+                    StartCoroutine(SpawnColoredAfterimageRoutine(new Color(0.92f, 0.34f, 0.98f, 0.42f), 0.24f));
+                }
+            }
+        }
+
+        private IEnumerator SpawnColoredAfterimageRoutine(Color tint, float duration)
+        {
+            if (torso == null) yield break;
+
+            GameObject ghost = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            ghost.name = "VFX_ShallowDragonAfterimage";
+            Destroy(ghost.GetComponent<Collider>());
+
+            ghost.transform.position = torso.position;
+            ghost.transform.rotation = torso.rotation;
+            ghost.transform.localScale = new Vector3(0.42f, 0.56f, 0.28f);
+
+            Material ghostMat = CreateUnlitVfxMaterial(tint);
+            ghost.GetComponent<MeshRenderer>().sharedMaterial = ghostMat;
+
+            float elapsed = 0f;
+            while (elapsed < duration)
+            {
+                elapsed += Time.deltaTime;
+                float t = Mathf.Clamp01(elapsed / duration);
+                Color c = tint;
+                c.a = tint.a * (1f - t);
+                ghostMat.color = c;
+                yield return null;
+            }
+
+            Destroy(ghost);
+            Destroy(ghostMat);
         }
 
         private void HandleSkillECast()
