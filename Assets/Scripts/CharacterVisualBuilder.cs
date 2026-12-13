@@ -66,9 +66,17 @@ namespace ActionDemo
             GameObject cape = CreatePart(PrimitiveType.Cube, "CrimsonScarf", scarfPivot.transform,
                 new Vector3(0f, -0.36f, -0.08f), new Vector3(0.44f, 0.74f, 0.036f), crimsonMat);
 
-            // Glowing numeral "1" emblem mounted on the back of the cape (hidden until Enhanced Mode 1)
+            // Glowing numeral "1" & "2" emblems mounted on the back of the cape (hidden by default)
             GameObject capeBadge1 = BuildCapeNumber1Badge(cape.transform, darkMat, badgeGoldMat);
             capeBadge1.SetActive(false);
+
+            Material badgeDragonMat = CreateRuntimeMaterial(new Color(1.0f, 0.42f, 0.96f), 0.15f, 0.9f, true);
+            GameObject capeBadge2 = BuildCapeNumber2Badge(cape.transform, darkMat, badgeDragonMat);
+            capeBadge2.SetActive(false);
+
+            // Stylized pink-purple flame wings for Full Dragon Form (Enhanced 2)
+            GameObject dragonWings = BuildDragonWings(visualRoot.transform, badgeDragonMat);
+            dragonWings.SetActive(false);
 
             // Arms
             GameObject leftArmPivot = new GameObject("LeftArmPivot");
@@ -112,6 +120,8 @@ namespace ActionDemo
             anim.rightLegPivot = rightLegPivot.transform;
             anim.scarfPivot = scarfPivot.transform;
             anim.capeBadge1 = capeBadge1;
+            anim.capeBadge2 = capeBadge2;
+            anim.dragonWingsRoot = dragonWings;
             anim.dashTrails = new[] { trailCenter, trailLeft, trailRight };
 
             return anim;
@@ -153,6 +163,94 @@ namespace ActionDemo
             {
                 anim.capeBadge1 = badge.gameObject;
             }
+
+            // Ensure CapeBadge2 ("2") and DragonWingsRoot exist for Full Dragon Form (Enhanced 2)
+            Transform badge2 = cape.Find("CapeBadge2");
+            if (badge2 == null)
+            {
+                Material darkMat2 = CreateRuntimeMaterial(new Color(0.12f, 0.10f, 0.17f), 0.2f, 0.45f, false);
+                Material dragonGlowMat = CreateRuntimeMaterial(new Color(1.0f, 0.42f, 0.96f), 0.15f, 0.9f, true);
+                GameObject created2 = BuildCapeNumber2Badge(cape, darkMat2, dragonGlowMat);
+                created2.SetActive(controller.IsInDragonForm || controller.IsInDragonIntro3s);
+                badge2 = created2.transform;
+            }
+            if (anim != null && anim.capeBadge2 == null)
+            {
+                anim.capeBadge2 = badge2.gameObject;
+            }
+
+            Transform wings = visualRoot.Find("DragonWingsRoot");
+            if (wings == null)
+            {
+                Material wingMat = CreateRuntimeMaterial(new Color(1.0f, 0.36f, 0.92f), 0.1f, 0.9f, true);
+                GameObject createdWings = BuildDragonWings(visualRoot, wingMat);
+                createdWings.SetActive(controller.IsInDragonForm || controller.IsInDragonIntro3s);
+                wings = createdWings.transform;
+            }
+            if (anim != null && anim.dragonWingsRoot == null)
+            {
+                anim.dragonWingsRoot = wings.gameObject;
+            }
+        }
+
+        /// <summary>
+        /// Builds a crisp glowing numeral "2" emblem on the back of the cape for Full Dragon Form (Enhanced 2).
+        /// Viewed from behind (-Z -> +Z): -X is left, +X is right, +Y is up.
+        /// </summary>
+        private static GameObject BuildCapeNumber2Badge(Transform capeTransform, Material darkPlateMat, Material glowDigitMat)
+        {
+            GameObject badgeRoot = new GameObject("CapeBadge2");
+            badgeRoot.transform.SetParent(capeTransform, false);
+            badgeRoot.transform.localPosition = new Vector3(0f, 0.04f, -0.56f);
+
+            Vector3 cs = capeTransform.localScale;
+            badgeRoot.transform.localScale = new Vector3(
+                1f / Mathf.Max(0.01f, cs.x),
+                1f / Mathf.Max(0.01f, cs.y),
+                1f / Mathf.Max(0.01f, cs.z));
+
+            CreatePart(PrimitiveType.Cube, "BadgePlate2", badgeRoot.transform,
+                Vector3.zero, new Vector3(0.26f, 0.38f, 0.008f), darkPlateMat);
+
+            // Numeral "2" segments (top bar, upper-right vertical, middle bar, lower-left vertical, bottom bar)
+            CreatePart(PrimitiveType.Cube, "Digit2_Top", badgeRoot.transform,
+                new Vector3(0f, 0.115f, -0.008f), new Vector3(0.165f, 0.042f, 0.012f), glowDigitMat);
+            CreatePart(PrimitiveType.Cube, "Digit2_UpperRight", badgeRoot.transform,
+                new Vector3(0.062f, 0.060f, -0.008f), new Vector3(0.042f, 0.115f, 0.012f), glowDigitMat);
+            CreatePart(PrimitiveType.Cube, "Digit2_Mid", badgeRoot.transform,
+                new Vector3(0f, 0.002f, -0.008f), new Vector3(0.165f, 0.042f, 0.012f), glowDigitMat);
+            CreatePart(PrimitiveType.Cube, "Digit2_LowerLeft", badgeRoot.transform,
+                new Vector3(-0.062f, -0.056f, -0.008f), new Vector3(0.042f, 0.115f, 0.012f), glowDigitMat);
+            CreatePart(PrimitiveType.Cube, "Digit2_Bottom", badgeRoot.transform,
+                new Vector3(0f, -0.115f, -0.008f), new Vector3(0.165f, 0.042f, 0.012f), glowDigitMat);
+
+            return badgeRoot;
+        }
+
+        private static GameObject BuildDragonWings(Transform visualRoot, Material flameWingMat)
+        {
+            GameObject wingsRoot = new GameObject("DragonWingsRoot");
+            wingsRoot.transform.SetParent(visualRoot, false);
+            wingsRoot.transform.localPosition = new Vector3(0f, 1.32f, -0.16f);
+
+            // Left & right stylized swept flame wings
+            GameObject leftWing = CreatePart(PrimitiveType.Cube, "LeftFlameWing", wingsRoot.transform,
+                new Vector3(-0.56f, 0.24f, -0.18f), new Vector3(0.95f, 0.26f, 0.04f), flameWingMat);
+            leftWing.transform.localRotation = Quaternion.Euler(14f, 26f, -24f);
+
+            GameObject leftWingTip = CreatePart(PrimitiveType.Cube, "LeftFlameWingTip", wingsRoot.transform,
+                new Vector3(-0.78f, -0.04f, -0.24f), new Vector3(0.68f, 0.14f, 0.03f), flameWingMat);
+            leftWingTip.transform.localRotation = Quaternion.Euler(10f, 30f, -8f);
+
+            GameObject rightWing = CreatePart(PrimitiveType.Cube, "RightFlameWing", wingsRoot.transform,
+                new Vector3(0.56f, 0.24f, -0.18f), new Vector3(0.95f, 0.26f, 0.04f), flameWingMat);
+            rightWing.transform.localRotation = Quaternion.Euler(14f, -26f, 24f);
+
+            GameObject rightWingTip = CreatePart(PrimitiveType.Cube, "RightFlameWingTip", wingsRoot.transform,
+                new Vector3(0.78f, -0.04f, -0.24f), new Vector3(0.68f, 0.14f, 0.03f), flameWingMat);
+            rightWingTip.transform.localRotation = Quaternion.Euler(10f, -30f, 8f);
+
+            return wingsRoot;
         }
 
         /// <summary>

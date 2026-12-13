@@ -91,14 +91,16 @@ namespace ActionDemo
             if (player != null)
             {
                 GUILayout.Space(4f);
-                string modeTag = player.IsExecutingPerfectCounter ? "【极限反击 · 无敌!】"
-                               : player.IsPerfectDodging ? "【极限闪避 · 可点左键反击!】"
+                string modeTag = player.IsInDragonIntro3s ? $"【Q1过场模拟 {player.DragonIntroRemaining:F2}s】"
+                               : player.IsInDragonForm ? $"【完全龙化·强化2 ({player.DragonFormTimeRemaining:F2}s)】"
+                               : player.IsExecutingPerfectCounter ? "【极限反击 · 无敌!】"
+                               : player.IsPerfectDodging ? "【极限闪避 · 左反击/右二段闪】"
                                : player.IsInHitstun ? $"【受击硬直 {player.HitstunRemaining:F2}s】"
-                               : player.IsEnhanced1 ? "【强化1】(2.5x速/4x跳)"
+                               : player.IsEnhanced1 ? "【浅层龙化·强化1】(2.5x速/4x跳)"
                                : player.IsFastRunning ? "【快跑 1.2x】"
                                : "【慢跑 1.0x】";
                 GUILayout.Label($"状态: {modeTag}   动作: {FormatState(player)}",
-                    (player.IsExecutingPerfectCounter || player.IsPerfectDodging || player.IsEnhanced1) ? _accentStyle : _stateStyle);
+                    (player.IsInDragonForm || player.IsInDragonIntro3s || player.IsExecutingPerfectCounter || player.IsPerfectDodging || player.IsEnhanced1) ? _accentStyle : _stateStyle);
 
                 float enemyGap = player.GetSurfaceGapToEnemy();
                 string gapText = float.IsInfinity(enemyGap) ? "无敌人" : $"{enemyGap:F2}m";
@@ -140,6 +142,7 @@ namespace ActionDemo
                 case CharacterActionState.PerfectCounter: return "极限反击 (无敌)";
                 case CharacterActionState.ChargeStrikeLaunch: return "冲锋瞬击·升龙挑飞!";
                 case CharacterActionState.SprintFlyingKick: return "浅层龙化·冲锋飞踢!";
+                case CharacterActionState.DragonFormIntro3s: return "Q1·沸血赤红过场!";
                 case CharacterActionState.SkillECast: return "E1·空地重砸";
                 case CharacterActionState.PlungeAttack: return p.IsEnhanced1 ? "强化1砸地攻击!" : "砸地攻击!";
                 case CharacterActionState.NormalAttack: return $"普攻第 {p.CurrentComboStage} 段";

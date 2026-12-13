@@ -19,6 +19,7 @@ namespace ActionDemo
         PerfectCounter,
         ChargeStrikeLaunch,
         SprintFlyingKick,
+        DragonFormIntro3s,
         SkillECast,
         PlungeAttack,
         NormalAttack,
@@ -165,6 +166,24 @@ namespace ActionDemo
         public float maxUltEnergy = 100f;
         public float ultQCooldown = 10.0f;
 
+        [Header("Full Dragon Form (Enhanced 2 / '升腾之赤'): 3s Intro + 13s Timer")]
+        public float q1IntroDuration = 3.00f;
+        public float q1IntroBurstDamage = 260f;
+        public float q1IntroBurstToughness = 80f;
+        public float dragonFormBaseDuration = 13.00f;
+        public float dragonFormSpeedMultiplier = 2.2f;
+        public float dragonFormJumpMultiplier = 4.0f;
+        public float dragonPlungeDamage = 280f;
+        public float dragonPlungeToughnessBreak = 110f;
+        public float dragonNormal1To4Damage = 150f;
+        public float dragonNormal1To4Toughness = 60f;
+        public float dragonNormal5Damage = 240f;
+        public float dragonNormal5Toughness = 95f;
+        public float dragonAttackBoxWidth = 2.40f;
+        public float dragonAttackBoxLength = 2.60f;
+        public float dragonStage5BoxWidth = 2.85f;
+        public float dragonStage5BoxLength = 3.00f;
+
         [Header("Enemy Magnetism & Collision Distances (Surface Gap)")]
         public float wasdCollisionGap = 0.20f;
         public float snapLockedGap = 0.10f;
@@ -258,12 +277,18 @@ namespace ActionDemo
         private float _attackStepTargetDist;
         private float _attackStepMovedDist;
 
-        // Skill E & Ultimate Q state
+        // Skill E & Ultimate Q / Full Dragon Form (Enhanced 2) state
         private float _skillECooldownRemaining;
         private float _skillEPoseTimer;
         private float _skillBoxDisplayTimer;
         private float _currentUltEnergy;
         private float _ultQCooldownRemaining;
+
+        private enum DragonFormPhase { None, IntroCutscene3s, ActiveDragonForm }
+        private DragonFormPhase _dragonFormPhase = DragonFormPhase.None;
+        private float _dragonIntroRemaining;
+        private int _dragonIntroBurstsFired;
+        private float _dragonFormRemaining;
 
         // Hitstun & Heavy Knockback Launch state
         private float _hitstunTimer;
@@ -288,6 +313,9 @@ namespace ActionDemo
         public event Action OnFlyingKickStrike;
         public event Action<bool> OnSkillECast;
         public event Action OnUltimateQActivated;
+        public event Action OnDragonIntroBurst;
+        public event Action<bool> OnDragonFormChanged;
+        public event Action<float> OnDragonFormExtended;
         public event Action OnPlayerHit;
         public event Action OnBlockedExhaustedRightClick;
         public event Action OnStaminaRefilledFromExhaustion;
@@ -310,7 +338,11 @@ namespace ActionDemo
         public bool IsPerfectCounterStriking => _counterPhase == CounterPhase.Striking;
         public bool IsExecutingFlyingKick => _flyingKickPhase != FlyingKickPhase.None;
         public bool IsExecutingSkillE1 => _skillE1Phase != SkillE1Phase.None;
-        public bool IsInvincible => _isPerfectDodging || _isSecondDodging || IsExecutingAnyCounter;
+        public bool IsInDragonIntro3s => _dragonFormPhase == DragonFormPhase.IntroCutscene3s;
+        public bool IsInDragonForm => _dragonFormPhase == DragonFormPhase.ActiveDragonForm;
+        public float DragonIntroRemaining => Mathf.Max(0f, _dragonIntroRemaining);
+        public float DragonFormTimeRemaining => Mathf.Max(0f, _dragonFormRemaining);
+        public bool IsInvincible => _isPerfectDodging || _isSecondDodging || IsExecutingAnyCounter || IsInDragonIntro3s;
         public bool IsInHitstun => _hitstunTimer > 0f || _isHeavyLaunched;
         public bool IsHeavyLaunched => _isHeavyLaunched;
         public float HitstunRemaining => _isHeavyLaunched ? Mathf.Max(0.1f, _heavyLaunchRecoveryTimer) : Mathf.Max(0f, _hitstunTimer);
@@ -357,13 +389,16 @@ namespace ActionDemo
         {
             get
             {
+                if (IsInDragonForm) return jogSpeed * dragonFormSpeedMultiplier;
                 if (_isEnhanced1) return jogSpeed * enhanced1SpeedMultiplier;
                 if (_isFastRunning) return jogSpeed * fastRunMultiplier;
                 return jogSpeed;
             }
         }
 
-        public float CurrentJumpHeight => _isEnhanced1 ? baseJumpHeight * enhanced1JumpMultiplier : baseJumpHeight;
+        public float CurrentJumpHeight => (IsInDragonForm || _isEnhanced1)
+            ? baseJumpHeight * (IsInDragonForm ? dragonFormJumpMultiplier : enhanced1JumpMultiplier)
+            : baseJumpHeight;
 
         private void Awake()
         {
@@ -415,6 +450,7 @@ namespace ActionDemo
             StaminaWheelUI staminaUi = StaminaWheelUI.EnsureExistsForPlayer(this);
             OverheadComboUI.EnsureExistsOnCanvas(staminaUi.transform, this);
             SkillIconsHudUI.EnsureExistsOnCanvas(staminaUi.transform, this);
+            DragonFormTimerUI.EnsureExistsOnCanvas(staminaUi.transform, this);
             if (targetEnemy != null)
             {
                 EnemyStatusTopBarUI.EnsureExistsOnCanvas(staminaUi.transform, targetEnemy);
@@ -430,6 +466,24 @@ namespace ActionDemo
             UpdateGroundedStatus();
             _heightAboveGround = MeasureDistanceToGroundBelow();
 
+            // Q1 3.00s Ultimate Animation Simulation: player immovable & invincible, enemy paused, 3 burst hits!
+            if (IsInDragonIntro3s)
+            {
+                UpdateDragonIntroCutscene(dt);
+                UpdateStateEnum(false);
+                return;
+            }
+
+            // Active 13.00s Full Dragon Form countdown
+            if (IsInDragonForm)
+            {
+                _dragonFormRemaining = Mathf.Max(0f, _dragonFormRemaining - dt);
+                if (_dragonFormRemaining <= 0f)
+                {
+                    ExitDragonForm();
+                }
+            }
+
             Vector2 rawMoveInput = ReadWasdInput();
             Vector3 desiredMoveDir = ComputeCameraRelativeDirection(rawMoveInput);
             bool hasMoveInput = desiredMoveDir.sqrMagnitude > 0.001f;
@@ -441,7 +495,11 @@ namespace ActionDemo
             }
 
             // Hitstun recovery (0.5s after getting hit by enemy) overrides player inputs
-            if (IsInHitstun)
+            if (IsInDragonIntro3s)
+            {
+                CurrentState = CharacterActionState.DragonFormIntro3s;
+            }
+            else if (IsInHitstun)
             {
                 UpdateHitstun(dt);
                 UpdateStamina(dt, false);
@@ -609,18 +667,87 @@ namespace ActionDemo
 
         public void AddUltimateEnergy(float amount)
         {
-            if (amount <= 0f) return;
+            if (amount <= 0f || IsInDragonForm || IsInDragonIntro3s) return;
             _currentUltEnergy = Mathf.Clamp(_currentUltEnergy + amount, 0f, maxUltEnergy);
         }
 
         public bool TryActivateUltimateQ()
         {
+            if (IsInDragonIntro3s) return false;
+            if (IsInDragonForm) return false;
             if (!IsUltQReadyToCast) return false;
 
+            // Consume all R1 energy and start 3.00s Q1 cutscene simulation before entering 13.00s Full Dragon Form
             _currentUltEnergy = 0f;
-            _ultQCooldownRemaining = ultQCooldown;
+            ExitEnhanced1();
+            CancelNormalAttackAndResetCombo();
+            _flyingKickPhase = FlyingKickPhase.None;
+            _skillE1Phase = SkillE1Phase.None;
+            if (_isDashing) EndDashState();
+            _planarVelocity = Vector3.zero;
+
+            _dragonFormPhase = DragonFormPhase.IntroCutscene3s;
+            _dragonIntroRemaining = q1IntroDuration;
+            _dragonIntroBurstsFired = 0;
+
+            FaceEnemyImmediately();
+            if (targetEnemy != null)
+            {
+                targetEnemy.SetCutscenePaused(true);
+            }
+
             OnUltimateQActivated?.Invoke();
             return true;
+        }
+
+        private void UpdateDragonIntroCutscene(float dt)
+        {
+            _dragonIntroRemaining = Mathf.Max(0f, _dragonIntroRemaining - dt);
+            float elapsed = q1IntroDuration - _dragonIntroRemaining;
+
+            // Fire 3 staggered high-damage bursts during the 3.00s ultimate animation (at 0.6s, 1.5s, 2.4s)
+            int targetBursts = elapsed >= 2.4f ? 3 : elapsed >= 1.5f ? 2 : elapsed >= 0.6f ? 1 : 0;
+            while (_dragonIntroBurstsFired < targetBursts)
+            {
+                _dragonIntroBurstsFired++;
+                OnDragonIntroBurst?.Invoke();
+                if (targetEnemy != null && GetSurfaceGapToEnemy() <= 12.0f)
+                {
+                    targetEnemy.ReceivePlayerAttack(transform.position, q1IntroBurstDamage, q1IntroBurstToughness, true);
+                }
+            }
+
+            if (_dragonIntroRemaining <= 0f)
+            {
+                if (targetEnemy != null)
+                {
+                    targetEnemy.SetCutscenePaused(false);
+                }
+                _dragonFormPhase = DragonFormPhase.ActiveDragonForm;
+                _dragonFormRemaining = dragonFormBaseDuration;
+                OnDragonFormChanged?.Invoke(true);
+            }
+        }
+
+        public void ExtendDragonFormDuration(float extraSeconds)
+        {
+            if (!IsInDragonForm || extraSeconds <= 0f) return;
+            _dragonFormRemaining += extraSeconds;
+            OnDragonFormExtended?.Invoke(extraSeconds);
+        }
+
+        private void ExitDragonForm()
+        {
+            if (_dragonFormPhase == DragonFormPhase.None) return;
+            _dragonFormPhase = DragonFormPhase.None;
+            _dragonFormRemaining = 0f;
+            _currentUltEnergy = 0f;
+            _ultQCooldownRemaining = ultQCooldown;
+            if (targetEnemy != null)
+            {
+                targetEnemy.SetCutscenePaused(false);
+            }
+            OnDragonFormChanged?.Invoke(false);
         }
 
         public bool TryCastSkillE(Vector3 desiredMoveDir)
@@ -1424,6 +1551,21 @@ namespace ActionDemo
 
         private void GetStageHitboxDimensions(int stage, out float boxWidth, out float boxLength)
         {
+            if (IsInDragonForm)
+            {
+                if (stage >= maxComboStages)
+                {
+                    boxWidth = dragonStage5BoxWidth;
+                    boxLength = dragonStage5BoxLength;
+                }
+                else
+                {
+                    boxWidth = dragonAttackBoxWidth;
+                    boxLength = dragonAttackBoxLength;
+                }
+                return;
+            }
+
             if (stage >= maxComboStages)
             {
                 boxWidth = stage5AttackBoxWidth;
@@ -1560,11 +1702,15 @@ namespace ActionDemo
             if (hitEnemy)
             {
                 bool isFinisher = _comboStage >= maxComboStages;
-                float dmg = isFinisher ? normalStage5Damage : normalStage1To4Damage;
-                float tough = isFinisher ? normalStage5ToughnessBreak : normalStage1To4ToughnessBreak;
+                float dmg = IsInDragonForm
+                    ? (isFinisher ? dragonNormal5Damage : dragonNormal1To4Damage)
+                    : (isFinisher ? normalStage5Damage : normalStage1To4Damage);
+                float tough = IsInDragonForm
+                    ? (isFinisher ? dragonNormal5Toughness : dragonNormal1To4Toughness)
+                    : (isFinisher ? normalStage5ToughnessBreak : normalStage1To4ToughnessBreak);
                 float energy = isFinisher ? normalStage5EnergyGain : normalStage1To4EnergyGain;
 
-                targetEnemy.ReceivePlayerAttack(transform.position, dmg, tough, isFinisher);
+                targetEnemy.ReceivePlayerAttack(transform.position, dmg, tough, isFinisher || IsInDragonForm);
                 AddUltimateEnergy(energy);
             }
         }
@@ -1599,6 +1745,13 @@ namespace ActionDemo
         public void ApplyHitFromEnemy(Vector3 enemyWorldPos, Vector3 enemyAttackForward)
         {
             if (IsInvincible) return;
+
+            // Full Dragon Form (Enhanced 2) grants strong hyper-armor against light hits during attacks
+            if (IsInDragonForm && _isNormalAttacking)
+            {
+                OnPlayerHit?.Invoke();
+                return;
+            }
 
             CancelNormalAttackAndResetCombo();
 
@@ -1783,10 +1936,13 @@ namespace ActionDemo
                         _plungePhaseTimer = 0f;
                         OnPlungeImpact?.Invoke(transform.position);
 
-                        // Plunge AoE hit check (3.6m radius around landing point)
-                        if (targetEnemy != null && GetSurfaceGapToEnemy() <= 3.6f)
+                        // Plunge AoE hit check (larger & stronger during Full Dragon Form for high-jump slam loop!)
+                        float plungeRadius = IsInDragonForm ? 4.4f : 3.6f;
+                        if (targetEnemy != null && GetSurfaceGapToEnemy() <= plungeRadius)
                         {
-                            targetEnemy.ReceivePlayerAttack(transform.position, plungeDamage, plungeToughnessBreak, true);
+                            float pDmg = IsInDragonForm ? dragonPlungeDamage : plungeDamage;
+                            float pTough = IsInDragonForm ? dragonPlungeToughnessBreak : plungeToughnessBreak;
+                            targetEnemy.ReceivePlayerAttack(transform.position, pDmg, pTough, true);
                             AddUltimateEnergy(plungeEnergyGain);
                         }
                     }
@@ -2102,6 +2258,7 @@ namespace ActionDemo
 
         public void EnterEnhanced1()
         {
+            if (IsInDragonForm || IsInDragonIntro3s) return;
             if (_isStaminaExhausted || _currentStamina <= 0f) return;
             if (_isEnhanced1) return;
 
@@ -2162,7 +2319,11 @@ namespace ActionDemo
 
         private void UpdateStateEnum(bool hasMoveInput)
         {
-            if (IsInHitstun)
+            if (IsInDragonIntro3s)
+            {
+                CurrentState = CharacterActionState.DragonFormIntro3s;
+            }
+            else if (IsInHitstun)
             {
                 CurrentState = _isHeavyLaunched ? CharacterActionState.KnockedAirborne : CharacterActionState.Hitstun;
             }

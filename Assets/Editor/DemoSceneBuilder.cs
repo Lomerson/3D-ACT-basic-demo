@@ -132,6 +132,12 @@ namespace ActionDemo.Editor
                         EditorUtility.SetDirty(staminaUi.gameObject);
                         dirty = true;
                     }
+                    if (staminaUi.GetComponent<DragonFormTimerUI>() == null)
+                    {
+                        DragonFormTimerUI.EnsureExistsOnCanvas(staminaUi.transform, activePlayer);
+                        EditorUtility.SetDirty(staminaUi.gameObject);
+                        dirty = true;
+                    }
                 }
             }
 

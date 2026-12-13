@@ -20,6 +20,8 @@ namespace ActionDemo
         public Transform rightLegPivot;
         public Transform scarfPivot;
         public GameObject capeBadge1;
+        public GameObject capeBadge2;
+        public GameObject dragonWingsRoot;
         public TrailRenderer[] dashTrails;
 
         private float _runCycle;
@@ -61,6 +63,7 @@ namespace ActionDemo
                 controller.OnPerfectCounterStrike += HandlePerfectCounterStrike;
                 controller.OnChargeStrikeUppercut += HandleChargeStrikeUppercut;
                 controller.OnFlyingKickStrike += HandleFlyingKickStrike;
+                controller.OnDragonIntroBurst += HandleDragonIntroBurst;
                 controller.OnSkillECast += HandleSkillECast;
             }
         }
@@ -77,6 +80,7 @@ namespace ActionDemo
                 controller.OnPerfectCounterStrike -= HandlePerfectCounterStrike;
                 controller.OnChargeStrikeUppercut -= HandleChargeStrikeUppercut;
                 controller.OnFlyingKickStrike -= HandleFlyingKickStrike;
+                controller.OnDragonIntroBurst -= HandleDragonIntroBurst;
                 controller.OnSkillECast -= HandleSkillECast;
             }
         }
@@ -92,6 +96,16 @@ namespace ActionDemo
             {
                 Transform found = scarfPivot.Find("CrimsonScarf/CapeBadge1");
                 if (found != null) capeBadge1 = found.gameObject;
+            }
+            if (capeBadge2 == null && scarfPivot != null)
+            {
+                Transform found2 = scarfPivot.Find("CrimsonScarf/CapeBadge2");
+                if (found2 != null) capeBadge2 = found2.gameObject;
+            }
+            if (dragonWingsRoot == null && visualRoot != null)
+            {
+                Transform foundW = visualRoot.Find("DragonWingsRoot");
+                if (foundW != null) dragonWingsRoot = foundW.gameObject;
             }
 
             EnsureAttackHandVisuals();
@@ -182,9 +196,11 @@ namespace ActionDemo
                                   || state == CharacterActionState.PerfectCounter
                                   || state == CharacterActionState.ChargeStrikeLaunch
                                   || state == CharacterActionState.SprintFlyingKick
+                                  || state == CharacterActionState.DragonFormIntro3s
                                   || state == CharacterActionState.SkillECast
                                   || state == CharacterActionState.PlungeAttack
-                                  || state == CharacterActionState.EnhancedRun;
+                                  || state == CharacterActionState.EnhancedRun
+                                  || (controller.IsInDragonForm && controller.PlanarVelocity.sqrMagnitude > 0.5f);
             SetTrailsEmitting(showDashTrails);
 
             float targetBodyPitch = 0f;
@@ -425,6 +441,17 @@ namespace ActionDemo
                         rightLegAngle = 52f;
                         scarfPitch = 86f;
                     }
+                    break;
+
+                case CharacterActionState.DragonFormIntro3s:
+                    // Hovering transformation burst pose during Q1 3s cutscene
+                    targetBodyPitch = -14f;
+                    bobOffset = 0.42f + Mathf.Sin(Time.time * 7f) * 0.06f;
+                    targetLeftArmRot = Quaternion.Euler(-22f, 0f, 68f);
+                    targetRightArmRot = Quaternion.Euler(-22f, 0f, -68f);
+                    leftLegAngle = 14f;
+                    rightLegAngle = -14f;
+                    scarfPitch = 78f;
                     break;
 
                 case CharacterActionState.SprintFlyingKick:
@@ -735,13 +762,42 @@ namespace ActionDemo
 
         private void UpdateCapeBadgeVisibility()
         {
-            if (capeBadge1 != null && controller != null)
+            if (controller == null) return;
+
+            bool showDragon2 = controller.IsInDragonForm || controller.IsInDragonIntro3s;
+            bool showShallow1 = !showDragon2 && controller.IsEnhanced1;
+
+            if (capeBadge1 != null && capeBadge1.activeSelf != showShallow1)
             {
-                if (capeBadge1.activeSelf != controller.IsEnhanced1)
+                capeBadge1.SetActive(showShallow1);
+            }
+            if (capeBadge2 != null && capeBadge2.activeSelf != showDragon2)
+            {
+                capeBadge2.SetActive(showDragon2);
+            }
+            if (dragonWingsRoot != null)
+            {
+                if (dragonWingsRoot.activeSelf != showDragon2)
                 {
-                    capeBadge1.SetActive(controller.IsEnhanced1);
+                    dragonWingsRoot.SetActive(showDragon2);
+                }
+                if (showDragon2)
+                {
+                    float flap = 1f + 0.08f * Mathf.Sin(Time.time * 8f);
+                    dragonWingsRoot.transform.localScale = new Vector3(flap, 1f, 1f);
                 }
             }
+        }
+
+        private void HandleDragonIntroBurst()
+        {
+            Transform root = controller != null ? controller.transform : transform;
+            StartCoroutine(SpawnExpandingDiscRoutine(
+                root.position + Vector3.up * 1.1f,
+                0.5f,
+                4.8f,
+                0.35f,
+                new Color(1.00f, 0.22f, 0.62f, 0.88f)));
         }
 
         private void HandleDoubleJump(Vector3 worldPos)
@@ -779,22 +835,25 @@ namespace ActionDemo
 
         private void UpdateShallowDragonVisualTier(float dt, CharacterActionState state)
         {
-            bool isShallow = controller != null && controller.IsEnhanced1;
+            bool isFullDragon = controller != null && (controller.IsInDragonForm || controller.IsInDragonIntro3s);
+            bool isShallow = !isFullDragon && controller != null && controller.IsEnhanced1;
 
-            // Brighten visor/eye glow to pink-purple in Shallow Dragon (Enhanced 1), cyan in normal state
             if (_visorRuntimeMat != null)
             {
-                Color targetCol = isShallow ? new Color(0.96f, 0.38f, 1.00f, 1f) : new Color(0.20f, 0.82f, 0.98f, 1f);
+                Color targetCol = isFullDragon ? new Color(1.00f, 0.16f, 0.42f, 1f)
+                                : isShallow ? new Color(0.96f, 0.38f, 1.00f, 1f)
+                                : new Color(0.20f, 0.82f, 0.98f, 1f);
+                float em = isFullDragon ? 3.5f : (isShallow ? 2.6f : 0.85f);
                 _visorRuntimeMat.color = targetCol;
-                _visorRuntimeMat.SetColor("_EmissionColor", targetCol * (isShallow ? 2.6f : 0.85f));
+                _visorRuntimeMat.SetColor("_EmissionColor", targetCol * em);
             }
 
-            // Switch dash/sprint trail gradient to pink-purple during Shallow Dragon
-            if (dashTrails != null && _lastTrailWasShallowDragon != isShallow)
+            bool usePinkPurpleTrail = isShallow || isFullDragon;
+            if (dashTrails != null && _lastTrailWasShallowDragon != usePinkPurpleTrail)
             {
-                _lastTrailWasShallowDragon = isShallow;
+                _lastTrailWasShallowDragon = usePinkPurpleTrail;
                 Gradient grad = new Gradient();
-                if (isShallow)
+                if (usePinkPurpleTrail)
                 {
                     grad.SetKeys(
                         new[]
