@@ -21,6 +21,7 @@ namespace ActionDemo
         SprintFlyingKick,
         DragonFormIntro3s,
         SkillECast,
+        SkillE2DragonCombo,
         PlungeAttack,
         NormalAttack,
         Hitstun,
@@ -184,6 +185,26 @@ namespace ActionDemo
         public float dragonStage5BoxWidth = 2.85f;
         public float dragonStage5BoxLength = 3.00f;
 
+        [Header("Dragon Resource R2 ('清醒边缘') & Skill E2 ('天降赤锋', Max 5 Casts, +0.5s Extend)")]
+        public float maxR2Energy = 100f;
+        public float r2GainNormal1To4 = 20f;
+        public float r2GainNormal5 = 32f;
+        public float r2GainPlunge = 28f;
+        public float r2GainCounter = 45f;
+        public int maxE2CastsPerDragonForm = 5;
+        public float e2DragonTimeExtension = 0.50f;
+        public float e2Stage1Duration = 0.18f;
+        public float e2Stage2Duration = 0.22f;
+        public float e2LeapHeight = 2.10f;
+        public float e2Stage1BoxWidth = 4.20f;
+        public float e2Stage1BoxLength = 4.40f;
+        public float e2Stage2BoxWidth = 4.60f;
+        public float e2Stage2BoxLength = 4.60f;
+        public float e2Stage1Damage = 240f;
+        public float e2Stage1Toughness = 100f;
+        public float e2Stage2Damage = 360f;
+        public float e2Stage2Toughness = 150f;
+
         [Header("Enemy Magnetism & Collision Distances (Surface Gap)")]
         public float wasdCollisionGap = 0.20f;
         public float snapLockedGap = 0.10f;
@@ -290,6 +311,14 @@ namespace ActionDemo
         private int _dragonIntroBurstsFired;
         private float _dragonFormRemaining;
 
+        // Dragon R2 ("清醒边缘") & E2 ("天降赤锋") state
+        private float _currentR2Energy;
+        private int _e2CastsUsed;
+        private enum SkillE2Phase { None, LaunchUppercut, AirSlam }
+        private SkillE2Phase _skillE2Phase = SkillE2Phase.None;
+        private float _skillE2Timer;
+        private Vector3 _skillE2StartPos;
+
         // Hitstun & Heavy Knockback Launch state
         private float _hitstunTimer;
         private float _hitstunElapsed;
@@ -312,6 +341,7 @@ namespace ActionDemo
         public event Action OnChargeStrikeUppercut;
         public event Action OnFlyingKickStrike;
         public event Action<bool> OnSkillECast;
+        public event Action<int> OnSkillE2PhaseTriggered;
         public event Action OnUltimateQActivated;
         public event Action OnDragonIntroBurst;
         public event Action<bool> OnDragonFormChanged;
@@ -338,11 +368,19 @@ namespace ActionDemo
         public bool IsPerfectCounterStriking => _counterPhase == CounterPhase.Striking;
         public bool IsExecutingFlyingKick => _flyingKickPhase != FlyingKickPhase.None;
         public bool IsExecutingSkillE1 => _skillE1Phase != SkillE1Phase.None;
+        public bool IsExecutingSkillE2 => _skillE2Phase != SkillE2Phase.None;
+        public bool IsSkillE2Slamming => _skillE2Phase == SkillE2Phase.AirSlam;
         public bool IsInDragonIntro3s => _dragonFormPhase == DragonFormPhase.IntroCutscene3s;
         public bool IsInDragonForm => _dragonFormPhase == DragonFormPhase.ActiveDragonForm;
         public float DragonIntroRemaining => Mathf.Max(0f, _dragonIntroRemaining);
         public float DragonFormTimeRemaining => Mathf.Max(0f, _dragonFormRemaining);
-        public bool IsInvincible => _isPerfectDodging || _isSecondDodging || IsExecutingAnyCounter || IsInDragonIntro3s;
+        public float CurrentR2Energy => _currentR2Energy;
+        public float MaxR2Energy => maxR2Energy;
+        public float R2EnergyNormalized => maxR2Energy > 0f ? Mathf.Clamp01(_currentR2Energy / maxR2Energy) : 0f;
+        public int E2CastsUsed => _e2CastsUsed;
+        public int E2CastsRemaining => Mathf.Max(0, maxE2CastsPerDragonForm - _e2CastsUsed);
+        public bool IsSkillE2Ready => IsInDragonForm && _currentR2Energy >= maxR2Energy - 0.01f && _e2CastsUsed < maxE2CastsPerDragonForm && !IsExecutingSkillE2;
+        public bool IsInvincible => _isPerfectDodging || _isSecondDodging || IsExecutingAnyCounter || IsInDragonIntro3s || IsExecutingSkillE2;
         public bool IsInHitstun => _hitstunTimer > 0f || _isHeavyLaunched;
         public bool IsHeavyLaunched => _isHeavyLaunched;
         public float HitstunRemaining => _isHeavyLaunched ? Mathf.Max(0.1f, _heavyLaunchRecoveryTimer) : Mathf.Max(0f, _hitstunTimer);
@@ -516,6 +554,15 @@ namespace ActionDemo
                 return;
             }
 
+            // Skill E2 ("天降赤锋") 2-stage launch + air-slam execution
+            if (IsExecutingSkillE2)
+            {
+                UpdateSkillE2Combo(dt);
+                UpdateStamina(dt, false);
+                UpdateStateEnum(false);
+                return;
+            }
+
             // Skill E1 Leap-Slam execution
             if (IsExecutingSkillE1)
             {
@@ -543,10 +590,17 @@ namespace ActionDemo
                 return;
             }
 
-            // Skill E: Zero-windup instant high-output skill (5s CD)
+            // Skill E: E2 ("天降赤锋", consumes R2, no CD, max 5 casts) during Full Dragon Form; else E1 (5s CD)
             if (Input.GetKeyDown(KeyCode.E))
             {
-                TryCastSkillE(desiredMoveDir);
+                if (IsInDragonForm)
+                {
+                    TryCastSkillE2(desiredMoveDir);
+                }
+                else
+                {
+                    TryCastSkillE(desiredMoveDir);
+                }
             }
 
             // Right Mouse Button runs BEFORE Left Mouse Button / Normal Attack update
@@ -725,8 +779,16 @@ namespace ActionDemo
                 }
                 _dragonFormPhase = DragonFormPhase.ActiveDragonForm;
                 _dragonFormRemaining = dragonFormBaseDuration;
+                _currentR2Energy = 0f;
+                _e2CastsUsed = 0;
                 OnDragonFormChanged?.Invoke(true);
             }
+        }
+
+        public void AddR2Energy(float amount)
+        {
+            if (!IsInDragonForm || amount <= 0f) return;
+            _currentR2Energy = Mathf.Clamp(_currentR2Energy + amount, 0f, maxR2Energy);
         }
 
         public void ExtendDragonFormDuration(float extraSeconds)
@@ -742,12 +804,172 @@ namespace ActionDemo
             _dragonFormPhase = DragonFormPhase.None;
             _dragonFormRemaining = 0f;
             _currentUltEnergy = 0f;
+            _currentR2Energy = 0f;
+            _e2CastsUsed = 0;
+            _skillE2Phase = SkillE2Phase.None;
             _ultQCooldownRemaining = ultQCooldown;
             if (targetEnemy != null)
             {
                 targetEnemy.SetCutscenePaused(false);
             }
             OnDragonFormChanged?.Invoke(false);
+        }
+
+        public bool TryCastSkillE2(Vector3 desiredMoveDir)
+        {
+            if (!IsSkillE2Ready || IsInHitstun || IsPlunging)
+            {
+                return false;
+            }
+
+            CancelNormalAttackAndResetCombo();
+            if (_isDashing && !_isPerfectDodging && !_isSecondDodging)
+            {
+                EndDashState();
+            }
+
+            if (targetEnemy != null && GetSurfaceGapToEnemy() <= 8.0f)
+            {
+                FaceEnemyImmediately();
+            }
+            else if (desiredMoveDir.sqrMagnitude > 0.001f)
+            {
+                transform.rotation = Quaternion.LookRotation(desiredMoveDir, Vector3.up);
+            }
+
+            // Consume all R2, increment E2 count, and extend Dragon Form timer by +0.50s!
+            _currentR2Energy = 0f;
+            _e2CastsUsed++;
+            ExtendDragonFormDuration(e2DragonTimeExtension);
+
+            _skillE2Phase = SkillE2Phase.LaunchUppercut;
+            _skillE2Timer = 0f;
+            _skillE2StartPos = transform.position;
+            _planarVelocity = Vector3.zero;
+
+            // Stage 1 immediately fires wide uppercut launch
+            ExecuteSkillE2Stage1Launch();
+            return true;
+        }
+
+        private void ExecuteSkillE2Stage1Launch()
+        {
+            if (_skillGroundProjector != null)
+            {
+                _skillGroundProjector.Show(
+                    transform.position,
+                    transform.forward,
+                    attackBoxForwardOffset,
+                    e2Stage1BoxWidth,
+                    e2Stage1BoxLength,
+                    BlueHitboxGroundColor,
+                    0.017f);
+                _skillBoxDisplayTimer = e2Stage1Duration;
+            }
+
+            if (targetEnemy != null)
+            {
+                bool hit = GroundHitboxProjector.CuboidOverlapsVerticalCylinder(
+                    transform.position,
+                    transform.forward,
+                    attackBoxForwardOffset,
+                    e2Stage1BoxWidth,
+                    e2Stage1BoxLength,
+                    0f,
+                    skillEBoxHeight + 1.2f,
+                    targetEnemy.transform.position,
+                    targetEnemy.bodyRadius,
+                    targetEnemy.bodyHeight + 1.2f);
+
+                if (hit)
+                {
+                    targetEnemy.ReceivePlayerAttack(transform.position, e2Stage1Damage, e2Stage1Toughness, true);
+                    targetEnemy.LaunchAirborne(1.25f);
+                }
+            }
+
+            OnSkillE2PhaseTriggered?.Invoke(1);
+        }
+
+        private void UpdateSkillE2Combo(float dt)
+        {
+            _skillE2Timer += dt;
+
+            if (_skillE2Phase == SkillE2Phase.LaunchUppercut)
+            {
+                // Leap up smoothly toward peak height to prepare the aerial smash
+                float t = e2Stage1Duration > 0.001f ? Mathf.Clamp01(_skillE2Timer / e2Stage1Duration) : 1f;
+                float desiredY = _skillE2StartPos.y + Mathf.Sin(t * Mathf.PI * 0.5f) * e2LeapHeight;
+                float deltaY = desiredY - transform.position.y;
+                Vector3 fwd = ConstrainHorizontalDeltaAgainstEnemy(transform.position, transform.forward * (4.0f * dt), true, false);
+                _cc.Move(fwd + Vector3.up * deltaY);
+
+                if (_skillE2Timer >= e2Stage1Duration)
+                {
+                    ExecuteSkillE2Stage2Slam();
+                }
+            }
+            else if (_skillE2Phase == SkillE2Phase.AirSlam)
+            {
+                float t = e2Stage2Duration > 0.001f ? Mathf.Clamp01(_skillE2Timer / e2Stage2Duration) : 1f;
+                float targetY = Mathf.Lerp(_skillE2StartPos.y + e2LeapHeight, 0f, Mathf.Clamp01(t * 2.2f));
+                float deltaY = targetY - transform.position.y;
+                _cc.Move(Vector3.up * deltaY);
+
+                if (_skillE2Timer >= e2Stage2Duration)
+                {
+                    _skillE2Phase = SkillE2Phase.None;
+                    _skillE2Timer = 0f;
+                }
+            }
+        }
+
+        private void ExecuteSkillE2Stage2Slam()
+        {
+            _skillE2Phase = SkillE2Phase.AirSlam;
+            _skillE2Timer = 0f;
+
+            if (_skillGroundProjector != null)
+            {
+                _skillGroundProjector.Show(
+                    transform.position,
+                    transform.forward,
+                    attackBoxForwardOffset,
+                    e2Stage2BoxWidth,
+                    e2Stage2BoxLength,
+                    BlueHitboxGroundColor,
+                    0.017f);
+                _skillBoxDisplayTimer = 0.28f;
+            }
+
+            if (targetEnemy != null)
+            {
+                bool hit = GroundHitboxProjector.CuboidOverlapsVerticalCylinder(
+                    transform.position,
+                    transform.forward,
+                    attackBoxForwardOffset,
+                    e2Stage2BoxWidth,
+                    e2Stage2BoxLength,
+                    0f,
+                    skillEBoxHeight + 2.2f,
+                    targetEnemy.transform.position,
+                    targetEnemy.bodyRadius,
+                    targetEnemy.bodyHeight + 2.2f);
+
+                if (hit)
+                {
+                    if (targetEnemy.IsAirborne)
+                    {
+                        targetEnemy.SlamToGroundFromAirborne(transform.position, e2Stage2Damage, e2Stage2Toughness);
+                    }
+                    else
+                    {
+                        targetEnemy.ReceivePlayerAttack(transform.position, e2Stage2Damage, e2Stage2Toughness, true);
+                    }
+                }
+            }
+
+            OnSkillE2PhaseTriggered?.Invoke(2);
         }
 
         public bool TryCastSkillE(Vector3 desiredMoveDir)
@@ -1020,11 +1242,13 @@ namespace ActionDemo
                         targetEnemy.ReceivePlayerAttack(transform.position, chargeStrikeDamage, chargeStrikeToughnessBreak, true);
                         targetEnemy.LaunchAirborne(chargeStrikeLaunchAirborneDuration);
                         AddUltimateEnergy(chargeStrikeEnergyGain);
+                        AddR2Energy(r2GainCounter);
                     }
                     else
                     {
                         targetEnemy.ReceivePlayerAttack(transform.position, perfectCounterDamage, perfectCounterToughnessBreak, true);
                         AddUltimateEnergy(perfectCounterEnergyGain);
+                        AddR2Energy(r2GainCounter);
                     }
                 }
             }
@@ -1712,6 +1936,7 @@ namespace ActionDemo
 
                 targetEnemy.ReceivePlayerAttack(transform.position, dmg, tough, isFinisher || IsInDragonForm);
                 AddUltimateEnergy(energy);
+                AddR2Energy(isFinisher ? r2GainNormal5 : r2GainNormal1To4);
             }
         }
 
@@ -1944,6 +2169,7 @@ namespace ActionDemo
                             float pTough = IsInDragonForm ? dragonPlungeToughnessBreak : plungeToughnessBreak;
                             targetEnemy.ReceivePlayerAttack(transform.position, pDmg, pTough, true);
                             AddUltimateEnergy(plungeEnergyGain);
+                            AddR2Energy(r2GainPlunge);
                         }
                     }
                     break;
@@ -2334,6 +2560,10 @@ namespace ActionDemo
             else if (IsExecutingPerfectCounter)
             {
                 CurrentState = CharacterActionState.PerfectCounter;
+            }
+            else if (IsExecutingSkillE2)
+            {
+                CurrentState = CharacterActionState.SkillE2DragonCombo;
             }
             else if (IsExecutingSkillE1)
             {

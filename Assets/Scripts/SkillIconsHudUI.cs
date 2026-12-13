@@ -136,11 +136,13 @@ namespace ActionDemo
         {
             if (player == null) return;
             player.OnSkillECast -= HandleSkillECast;
+            player.OnSkillE2PhaseTriggered -= HandleSkillE2Cast;
             player.OnUltimateQActivated -= HandleUltQCast;
 
             if (subscribe)
             {
                 player.OnSkillECast += HandleSkillECast;
+                player.OnSkillE2PhaseTriggered += HandleSkillE2Cast;
                 player.OnUltimateQActivated += HandleUltQCast;
             }
         }
@@ -148,6 +150,11 @@ namespace ActionDemo
         private void HandleSkillECast(bool _)
         {
             _skillEPopTimer = 0.20f;
+        }
+
+        private void HandleSkillE2Cast(int phase)
+        {
+            if (phase == 1) _skillEPopTimer = 0.24f;
         }
 
         private void HandleUltQCast()
@@ -173,36 +180,90 @@ namespace ActionDemo
         {
             if (skillERoot == null) return;
 
-            bool ready = player.IsSkillEReady;
-            float cdRem = player.SkillECooldownRemaining;
-            float cdNorm = player.SkillECooldownNormalized;
+            if (player.IsInDragonForm)
+            {
+                // E2 ("天降赤锋") mode: no CD, driven by R2 ("清醒边缘") energy, max 5 casts
+                bool e2Ready = player.IsSkillE2Ready;
+                float r2Norm = player.R2EnergyNormalized;
+                int remCasts = player.E2CastsRemaining;
 
-            if (skillECoreDisc != null)
-            {
-                skillECoreDisc.color = ready ? SkillEReadyCore : SkillECdCore;
-            }
-            if (skillERingBorder != null)
-            {
-                skillERingBorder.color = ready ? SkillEReadyRing : SkillECdRing;
-            }
-            if (skillECooldownOverlay != null)
-            {
-                skillECooldownOverlay.enabled = !ready;
-                skillECooldownOverlay.fillAmount = cdNorm;
-            }
-            if (skillECenterText != null)
-            {
-                if (ready)
+                if (skillECoreDisc != null)
                 {
-                    skillECenterText.text = "瞬斩";
-                    skillECenterText.fontSize = 18;
-                    skillECenterText.color = new Color(0.86f, 0.98f, 1.00f, 1f);
+                    skillECoreDisc.color = e2Ready
+                        ? new Color(0.76f, 0.16f, 0.56f, 0.96f)
+                        : new Color(0.18f, 0.12f, 0.22f, 0.88f);
                 }
-                else
+                if (skillERingBorder != null)
                 {
-                    skillECenterText.text = $"{cdRem:F1}";
-                    skillECenterText.fontSize = 21;
-                    skillECenterText.color = new Color(0.95f, 0.96f, 0.98f, 1f);
+                    skillERingBorder.type = UnityEngine.UI.Image.Type.Filled;
+                    skillERingBorder.fillMethod = UnityEngine.UI.Image.FillMethod.Radial360;
+                    skillERingBorder.fillOrigin = (int)UnityEngine.UI.Image.Origin360.Top;
+                    skillERingBorder.fillClockwise = true;
+                    skillERingBorder.fillAmount = remCasts > 0 ? r2Norm : 0f;
+                    skillERingBorder.color = e2Ready
+                        ? new Color(1.00f, 0.48f, 1.00f, 1f)
+                        : new Color(0.86f, 0.34f, 0.92f, 0.92f);
+                }
+                if (skillECooldownOverlay != null)
+                {
+                    skillECooldownOverlay.enabled = false;
+                }
+                if (skillECenterText != null)
+                {
+                    if (remCasts <= 0)
+                    {
+                        skillECenterText.text = "上限";
+                        skillECenterText.fontSize = 16;
+                        skillECenterText.color = new Color(0.65f, 0.65f, 0.72f, 1f);
+                    }
+                    else if (e2Ready)
+                    {
+                        skillECenterText.text = $"赤锋\n{remCasts}";
+                        skillECenterText.fontSize = 15;
+                        skillECenterText.color = new Color(1.00f, 0.94f, 0.62f, 1f);
+                    }
+                    else
+                    {
+                        skillECenterText.text = $"{Mathf.FloorToInt(r2Norm * 100f)}%";
+                        skillECenterText.fontSize = 18;
+                        skillECenterText.color = new Color(0.95f, 0.74f, 1.00f, 1f);
+                    }
+                }
+            }
+            else
+            {
+                bool ready = player.IsSkillEReady;
+                float cdRem = player.SkillECooldownRemaining;
+                float cdNorm = player.SkillECooldownNormalized;
+
+                if (skillECoreDisc != null)
+                {
+                    skillECoreDisc.color = ready ? SkillEReadyCore : SkillECdCore;
+                }
+                if (skillERingBorder != null)
+                {
+                    skillERingBorder.type = UnityEngine.UI.Image.Type.Simple;
+                    skillERingBorder.color = ready ? SkillEReadyRing : SkillECdRing;
+                }
+                if (skillECooldownOverlay != null)
+                {
+                    skillECooldownOverlay.enabled = !ready;
+                    skillECooldownOverlay.fillAmount = cdNorm;
+                }
+                if (skillECenterText != null)
+                {
+                    if (ready)
+                    {
+                        skillECenterText.text = "重砸";
+                        skillECenterText.fontSize = 18;
+                        skillECenterText.color = new Color(0.86f, 0.98f, 1.00f, 1f);
+                    }
+                    else
+                    {
+                        skillECenterText.text = $"{cdRem:F1}";
+                        skillECenterText.fontSize = 21;
+                        skillECenterText.color = new Color(0.95f, 0.96f, 0.98f, 1f);
+                    }
                 }
             }
 

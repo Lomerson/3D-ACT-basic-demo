@@ -144,6 +144,7 @@ namespace ActionDemo
                 case CharacterActionState.SprintFlyingKick: return "浅层龙化·冲锋飞踢!";
                 case CharacterActionState.DragonFormIntro3s: return "Q1·沸血赤红过场!";
                 case CharacterActionState.SkillECast: return "E1·空地重砸";
+                case CharacterActionState.SkillE2DragonCombo: return "E2·天降赤锋 (+0.5s)!";
                 case CharacterActionState.PlungeAttack: return p.IsEnhanced1 ? "强化1砸地攻击!" : "砸地攻击!";
                 case CharacterActionState.NormalAttack: return $"普攻第 {p.CurrentComboStage} 段";
                 case CharacterActionState.Hitstun: return "受击击退后摇";

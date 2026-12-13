@@ -65,6 +65,7 @@ namespace ActionDemo
                 controller.OnFlyingKickStrike += HandleFlyingKickStrike;
                 controller.OnDragonIntroBurst += HandleDragonIntroBurst;
                 controller.OnSkillECast += HandleSkillECast;
+                controller.OnSkillE2PhaseTriggered += HandleSkillE2Phase;
             }
         }
 
@@ -82,6 +83,7 @@ namespace ActionDemo
                 controller.OnFlyingKickStrike -= HandleFlyingKickStrike;
                 controller.OnDragonIntroBurst -= HandleDragonIntroBurst;
                 controller.OnSkillECast -= HandleSkillECast;
+                controller.OnSkillE2PhaseTriggered -= HandleSkillE2Phase;
             }
         }
 
@@ -464,6 +466,32 @@ namespace ActionDemo
                     leftLegAngle = 48f;
                     rightLegAngle = -84f;
                     scarfPitch = 82f;
+                    break;
+
+                case CharacterActionState.SkillE2DragonCombo:
+                    if (controller.IsSkillE2Slamming)
+                    {
+                        targetBodyPitch = 34f;
+                        targetBodyYaw = -26f;
+                        bobOffset = -0.10f;
+                        targetLeftArmRot = Quaternion.Euler(44f, 22f, 24f);
+                        targetRightArmRot = Quaternion.Euler(48f, -38f, -24f);
+                        leftLegAngle = -35f;
+                        rightLegAngle = 35f;
+                        scarfPitch = 86f;
+                    }
+                    else
+                    {
+                        targetBodyPitch = -26f;
+                        targetBodyYaw = 32f;
+                        bobOffset = 0.35f;
+                        targetLeftArmRot = Quaternion.Euler(-132f, 20f, 18f);
+                        targetRightArmRot = Quaternion.Euler(-166f, -24f, -18f);
+                        leftLegAngle = 28f;
+                        rightLegAngle = -42f;
+                        scarfPitch = 48f;
+                    }
+                    isAttackSwingEmitting = true;
                     break;
 
                 case CharacterActionState.SkillECast:
@@ -970,6 +998,20 @@ namespace ActionDemo
         private void HandleSkillECast(bool triggeredAirSlam)
         {
             StartCoroutine(SpawnSkillEBurstRoutine(triggeredAirSlam));
+        }
+
+        private void HandleSkillE2Phase(int phase)
+        {
+            Transform root = controller != null ? controller.transform : transform;
+            if (phase == 1)
+            {
+                StartCoroutine(SpawnUppercutArcRoutine(root.position + root.forward * 1.1f, root.forward));
+            }
+            else
+            {
+                StartCoroutine(SpawnSkillEBurstRoutine(true));
+                StartCoroutine(SpawnPlungeShockwaveRoutine(new Vector3(root.position.x, 0.03f, root.position.z) + root.forward * 1.6f));
+            }
         }
 
         private IEnumerator SpawnCounterCrossSlashRoutine()
